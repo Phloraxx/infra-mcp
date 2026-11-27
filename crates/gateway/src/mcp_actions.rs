@@ -1,0 +1,22 @@
+//! Small action enums keep both deserialization and exported JSON Schema honest.
+use schemars::JsonSchema;
+use serde::Deserialize;
+macro_rules! actions {
+    ($name:ident { $($variant:ident => $wire:literal),+ $(,)? }) => {
+        #[derive(Debug, Deserialize, JsonSchema)]
+        pub(crate) enum $name { $(#[serde(rename = $wire)] $variant),+ }
+        impl $name {
+            pub(crate) fn as_str(&self) -> &'static str {
+                match self { $(Self::$variant => $wire),+ }
+            }
+        }
+    };
+}
+actions!(SearchModeName { Files=>"files", Content=>"content" });
+actions!(ProcessActionName { List=>"list", Terminate=>"terminate" });
+actions!(TransferActionName { UploadBegin=>"upload_begin", UploadChunk=>"upload_chunk", UploadCommit=>"upload_commit", DownloadBegin=>"download_begin", DownloadChunk=>"download_chunk", Status=>"status", List=>"list", Cancel=>"cancel" });
+actions!(SystemActionName { Summary=>"summary", Disks=>"disks", Networks=>"networks" });
+actions!(NetworkActionName { Listeners=>"listeners", Resolve=>"resolve", TcpCheck=>"tcp_check" });
+actions!(ServiceActionName { List=>"list", Status=>"status", Start=>"start", Stop=>"stop", Restart=>"restart" });
+actions!(ContainerActionName { List=>"list", Inspect=>"inspect", Logs=>"logs", Start=>"start", Stop=>"stop", Restart=>"restart" });
+actions!(GitActionName { Status=>"status", Diff=>"diff", Log=>"log", Branches=>"branches", Remotes=>"remotes", Fetch=>"fetch", Pull=>"pull", Push=>"push" });
