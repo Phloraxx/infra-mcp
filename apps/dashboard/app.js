@@ -212,7 +212,7 @@ function activityRow(a){
   const outcome=String(a.outcome||'');const state=outcome==='ok'||outcome==='success'?'ok':outcome.includes('fail')||outcome.includes('error')?'failed':'';
   return `<div class="activity-row"><div class="activity-dot ${state}"></div><div><div class="session-title">${esc(a.action)}${a.device_name?` · ${esc(a.device_name)}`:''}</div><div class="session-meta">${relative(a.at_unix_ms)} · ${esc(outcome)}${a.request_id?` · ${esc(a.request_id)}`:''}</div></div></div>`;
 }
-function activeSession(s){return ['running','starting','canceling','in_progress','uploading','downloading','ready'].includes(s.status);}
+function activeSession(s){return ['running','starting','canceling','uploading','downloading'].includes(s.status);}
 function renderFleet(loaded){
   const devices=state.devices.filter(device=>!device.revoked);
   const disconnected=devices.filter(device=>!device.online);
@@ -232,14 +232,15 @@ function renderFleet(loaded){
     '<div data-row-key="'+esc(affected.device_id)+'"><button class="secondary" data-device="'+esc(affected.device_id)+'">Inspect '+esc(affected.device_name)+'</button></div>':
     loaded&&!devices.length?'<button class="secondary" data-add-device>Add a device</button>':'';
   updateRows($('#fleet-next'),next);
-  const visible=[...disconnected,...devices.filter(device=>device.online)].slice(0,4);
+  const visibleDevices=(()=>{const byName=new Map();for(const device of devices){const key=String(device.device_name||'').trim().toLocaleLowerCase();const current=byName.get(key);if(!current||(device.online&&!current.online))byName.set(key,device);}const unique=[...byName.values()];return [...unique.filter(device=>device.online),...unique.filter(device=>!device.online)];})();
+  const visible=visibleDevices.slice(0,4),hidden=visibleDevices.length-visible.length;
   updateRows($('#fleet-nodes'),visible.map(device=>{
     const status=deviceState(device);
     const word=status.charAt(0).toUpperCase()+status.slice(1);
     return '<div class="fleet-branch'+(device.online?'':' offline')+'" data-row-key="'+esc(device.device_id)+'">'+
       '<div class="fleet-node"><button data-device="'+esc(device.device_id)+'">'+platformIcon(device.platform)+
       '<span>'+esc(device.device_name)+'</span></button><span class="fleet-node-state">'+esc(word)+'</span></div></div>';
-  }).join('')||'<div class="fleet-empty">'+(loaded?'No devices enrolled':state.snapshotError?'Status unavailable':'Loading connections…')+'</div>');
+  }).join('')+(hidden?'<div class="fleet-empty fleet-more">+'+hidden+' more</div>':'')||'<div class="fleet-empty">'+(loaded?'No devices enrolled':state.snapshotError?'Status unavailable':'Loading connections…')+'</div>');
 }
 function render(){
   const online=state.devices.filter(d=>d.online&&!d.revoked).length,offline=state.devices.filter(d=>!d.online&&!d.revoked).length,revoked=state.devices.filter(d=>d.revoked).length,active=state.sessions.filter(activeSession).length;
@@ -265,7 +266,7 @@ async function refresh(){
   if(!state.authenticated)return;
   if(state.refreshPromise){state.refreshPending=true;return state.refreshPromise;}
   const epoch=state.authEpoch;
-  refreshOAuthClients();
+  if(location.hash==='#settings')refreshOAuthClients();
   const pending=(async()=>{
     try{
       const {devices,sessions,activity}=await jsonFetch('/api/overview');
@@ -558,6 +559,7 @@ function route(){
     const titles={overview:['Overview','Monitor devices and pick up running work.'],devices:['Devices','Manage computers connected to Infra.'],sessions:['Sessions','Find and resume terminals, jobs and transfers.'],activity:['Activity','Review recent operations and their outcomes.'],settings:['Settings','Manage account access and connected clients.']};
     const name=titles[parts[0]]?parts[0]:'overview';showView(name,...titles[name]);
   }
+  if(location.hash==='#settings')refreshOAuthClients();
 }
 window.addEventListener('hashchange',route);
 document.addEventListener('click',event=>{
@@ -615,7 +617,7 @@ function renderDevice(){
   if(!d){$('#device-summary').textContent='Device unavailable. Sign in or return to Devices.';$$('.device-pane').forEach(p=>p.classList.add('hidden'));return;}
   setBoardMessage('#view-title',d.device_name);
   const status=deviceState(d);
-  $('#device-summary').innerHTML=`<div class="device-hero-head"><div class="device-hero-avatar ${d.online&&!d.revoked?'online':''}">${platformIcon(d.platform)}</div><div class="device-hero-copy"><span class="eyebrow">DEVICE</span><h2>${esc(d.device_name)}</h2><p>${esc(d.platform)} · ${esc(d.arch)} · Infra ${esc(d.agent_version)}</p></div><span class="status ${status}">${status}</span></div><div class="device-metrics"><div class="device-metric"><span>Last seen</span><strong>${relative(d.last_seen_unix_ms)}</strong></div><div class="device-metric"><span>Terminals</span><strong>${d.active_terminals||0}</strong></div><div class="device-metric"><span>Jobs</span><strong>${d.active_jobs||0}</strong></div><div class="device-metric"><span>Transfers</span><strong>${d.active_transfers||0}</strong></div><div class="device-metric"><span>Device ID</span><code>${esc(d.device_id)}</code></div></div>${d.online?'':`<p class="small muted" style="margin-top:12px">${esc(reconnectExplanation(d))} Session state shown here is the last reported state.</p>`}`;
+  $('#device-summary').innerHTML=`<div class="device-hero-head"><div class="device-hero-avatar ${d.online&&!d.revoked?'online':''}">${platformIcon(d.platform)}</div><div class="device-hero-copy"><span class="eyebrow">DEVICE</span><h2>${esc(d.device_name)}</h2><p>${esc(d.platform)} · ${esc(d.arch)} · Infra ${esc(d.agent_version)}</p></div><span class="status ${status}">${status}</span></div><div class="device-metrics"><div class="device-metric"><span>Last seen</span><strong>${relative(d.last_seen_unix_ms)}</strong></div><div class="device-metric"><span>Terminals</span><strong>${d.active_terminals||0}</strong></div><div class="device-metric"><span>Jobs</span><strong>${d.active_jobs||0}</strong></div><div class="device-metric"><span>Transfers</span><strong>${d.active_transfers||0}</strong></div><div class="device-metric"><span>Device ID</span><code>${esc(d.device_id)}</code></div></div>${d.online?'':`<p class="small muted" style="margin-top:12px">${esc(reconnectExplanation(d))} Live work is hidden while this computer is offline.</p>`}`;
   const caps=new Set(d.capabilities||[]);
   const defs=[['Shell','exec','terminal'],['Files','files','folder'],['Terminal','terminal','terminal'],['Jobs','jobs','jobs'],['Transfers','transfer','transfer'],['System','system','cpu'],['Network','network','network'],['Services','services','layers'],['Docker','containers','package'],['Git','git','git']];
   $('#device-capabilities').innerHTML=defs.map(([name,cap,iconName])=>{const iconSvg=icon(iconName);const advertised=caps.has(cap),availableNow=advertised&&d.online;return `<div class="capability-card ${availableNow?'available':''}"><div class="cap-icon">${iconSvg}</div><strong>${name}</strong><p>${advertised?(d.online?'Available':'Device offline'):'Not advertised'}</p></div>`;}).join('');
@@ -685,7 +687,7 @@ function clearPrivateViews(){
   state.health=null;$('#device-diagnostics').open=false;
   stopPairPolling();pairFlow=null;$('#pending-pairs').replaceChildren();$('#pair-result').textContent='';$('#pair-error').textContent='';renderPairFlow();
   state.authEpoch++;state.refreshPromise=null;state.refreshPending=false;state.devices=[];state.sessions=[];state.activity=[];state.oauthClients=[];state.oauthLoaded=false;state.snapshotError=false;state.lastRefresh=0;
-  state.lastRoute=null;oauthLoad=null;revokingClients.clear();$('#confirm-dialog').close('cancel');
+  state.lastRoute=null;oauthLoad=null;oauthFetchedAt=0;revokingClients.clear();$('#confirm-dialog').close('cancel');
   setBoardMessage('#oauth-result','');setBoardMessage('#oauth-list-error','');renderOAuthClients();
   $('#gateway-dot').classList.remove('online');setBoardMessage('#gateway-label','Connecting…');
  state.file=null;state.enrollment=null;detachSession();
@@ -809,16 +811,16 @@ async function previewFile(file){
 $('#file-close').addEventListener('click',()=>{state.file=null;$('#file-preview').classList.add('hidden');$('#file-content').textContent='';});
 $('#file-next').addEventListener('click',()=>{if(state.file)previewFile(state.file);});
 const revokingClients=new Set();
-let oauthLoad=null;
+let oauthLoad=null,oauthFetchedAt=0;
 async function refreshOAuthClients(force=false){
-  if(oauthLoad&&!force)return;
+  if(!force&&(oauthLoad||Date.now()-oauthFetchedAt<60000))return;
   const load={epoch:state.authEpoch};oauthLoad=load;
   const current=()=>oauthLoad===load&&load.epoch===state.authEpoch&&state.authenticated;
   try{
     const clients=await jsonFetch('/api/oauth/clients');
     if(!current())return;
     if(!Array.isArray(clients))throw new Error('Invalid client list');
-    state.oauthClients=clients;state.oauthLoaded=true;
+    state.oauthClients=clients;state.oauthLoaded=true;oauthFetchedAt=Date.now();
     setBoardMessage('#oauth-list-error','');
   }catch(error){
     if(!current())return;
@@ -829,7 +831,7 @@ async function refreshOAuthClients(force=false){
 }
 function renderOAuthClients(){
   const empty=state.oauthLoaded?'No OAuth clients authorized yet.':$('#oauth-list-error').textContent?'':'Loading OAuth clients…';
-  updateRows($('#oauth-clients'),state.oauthClients.length?state.oauthClients.map(c=>`<div class="activity-row oauth-client-row" data-row-key="${esc(c.client_id)}"><div class="oauth-client-meta"><strong>${esc(c.client_name||c.client_id)}</strong><div class="muted small">${esc(c.kind.toUpperCase())} · ${esc(c.client_id)}</div></div><div>${c.revoked_at_unix_ms?'<span class="status revoked">Revoked</span>':`<button type="button" class="secondary danger" data-revoke-client="${esc(c.client_id)}" aria-label="Revoke ${esc(c.client_name||c.client_id)}" ${revokingClients.has(c.client_id)?'aria-disabled="true"':''}>${revokingClients.has(c.client_id)?'Revoking…':'Revoke'}</button>`}</div></div>`).join(''):empty?emptyState(empty,'key'):'');
+  updateRows($('#oauth-clients'),state.oauthClients.length?state.oauthClients.map(c=>`<div class="activity-row oauth-client-row" data-row-key="${esc(c.client_id)}"><div class="oauth-client-meta"><strong>${esc(c.client_name||c.client_id)}</strong><div class="muted small">${esc(String(c.kind||'client').toUpperCase())} · ${esc(c.client_id)}</div></div><div>${c.revoked_at_unix_ms?'<span class="status revoked">Revoked</span>':`<button type="button" class="secondary danger" data-revoke-client="${esc(c.client_id)}" aria-label="Revoke ${esc(c.client_name||c.client_id)}" ${revokingClients.has(c.client_id)?'aria-disabled="true"':''}>${revokingClients.has(c.client_id)?'Revoking…':'Revoke'}</button>`}</div></div>`).join(''):empty?emptyState(empty,'key'):'');
 }
 function confirmAction(title,copy,action){
   const dialog=$('#confirm-dialog');

@@ -2292,14 +2292,14 @@ async fn dashboard_sessions(state: &AppState) -> Result<Vec<DashboardSession>, S
     let online = state.devices.read().await;
     let mut sessions = Vec::new();
     for record in persisted {
-        let live = online.get(&record.device_id);
-        let reconcile = live
-            .map(|device| &device.reconcile)
-            .or(record.reconcile.as_ref());
-        let Some(reconcile) = reconcile else {
+        // A persisted snapshot describes what was running when the agent last
+        // reported. It is not live work: replaying it after a disconnect shows
+        // sessions that ended days ago. Only the current connection's snapshot
+        // is authoritative for the dashboard.
+        let Some(live) = online.get(&record.device_id) else {
             continue;
         };
-        for item in &reconcile.items {
+        for item in &live.reconcile.items {
             sessions.push(DashboardSession {
                 id: item.id,
                 kind: match item.kind {
@@ -2315,7 +2315,7 @@ async fn dashboard_sessions(state: &AppState) -> Result<Vec<DashboardSession>, S
                     .display_name
                     .clone()
                     .unwrap_or_else(|| record.device_name.clone()),
-                device_online: live.is_some(),
+                device_online: true,
             });
         }
     }
@@ -2999,13 +2999,31 @@ async fn device_views(state: &AppState) -> Result<Vec<McpDeviceView>, StoreError
         })
         .collect())
 }
+fn reconcile_item_is_active(item: &infra_protocol::ReconcileItem) -> bool {
+    match item.kind {
+        infra_protocol::ReconcileKind::Job => {
+            matches!(item.status.as_str(), "starting" | "running" | "canceling")
+        }
+        infra_protocol::ReconcileKind::Terminal => {
+            matches!(item.status.as_str(), "starting" | "running")
+        }
+        // A ready transfer is a completed download waiting to be fetched; it is
+        // not active work and must not inflate the dashboard's work counters.
+        infra_protocol::ReconcileKind::Transfer => {
+            matches!(item.status.as_str(), "uploading" | "downloading")
+        }
+    }
+}
 fn device_view(record: DeviceRecord, live: Option<&DeviceConnection>) -> McpDeviceView {
-    let reconcile = live.map(|d| &d.reconcile).or(record.reconcile.as_ref());
+    let reconcile = live.map(|d| &d.reconcile);
     let active_jobs = reconcile
         .map(|r| {
             r.items
                 .iter()
-                .filter(|i| matches!(i.kind, infra_protocol::ReconcileKind::Job))
+                .filter(|i| {
+                    matches!(i.kind, infra_protocol::ReconcileKind::Job)
+                        && reconcile_item_is_active(i)
+                })
                 .count()
         })
         .unwrap_or(0);
@@ -3013,7 +3031,10 @@ fn device_view(record: DeviceRecord, live: Option<&DeviceConnection>) -> McpDevi
         .map(|r| {
             r.items
                 .iter()
-                .filter(|i| matches!(i.kind, infra_protocol::ReconcileKind::Terminal))
+                .filter(|i| {
+                    matches!(i.kind, infra_protocol::ReconcileKind::Terminal)
+                        && reconcile_item_is_active(i)
+                })
                 .count()
         })
         .unwrap_or(0);
@@ -3021,7 +3042,10 @@ fn device_view(record: DeviceRecord, live: Option<&DeviceConnection>) -> McpDevi
         .map(|r| {
             r.items
                 .iter()
-                .filter(|i| matches!(i.kind, infra_protocol::ReconcileKind::Transfer))
+                .filter(|i| {
+                    matches!(i.kind, infra_protocol::ReconcileKind::Transfer)
+                        && reconcile_item_is_active(i)
+                })
                 .count()
         })
         .unwrap_or(0);
@@ -3639,6 +3663,33 @@ mod tests {
             last_disconnect_reason: None,
             last_disconnect_at_unix_ms: None,
         }
+    }
+
+    #[test]
+    fn ready_transfers_are_not_counted_as_active_work() {
+        let item = |kind, status: &str| infra_protocol::ReconcileItem {
+            id: Uuid::nil(),
+            kind,
+            status: status.into(),
+            boot_id: "boot-test".into(),
+            started_at_unix_ms: 1,
+        };
+        assert!(!reconcile_item_is_active(&item(
+            infra_protocol::ReconcileKind::Transfer,
+            "ready"
+        )));
+        assert!(reconcile_item_is_active(&item(
+            infra_protocol::ReconcileKind::Transfer,
+            "uploading"
+        )));
+        assert!(!reconcile_item_is_active(&item(
+            infra_protocol::ReconcileKind::Job,
+            "completed"
+        )));
+        assert!(reconcile_item_is_active(&item(
+            infra_protocol::ReconcileKind::Terminal,
+            "running"
+        )));
     }
 
     #[test]

@@ -777,6 +777,10 @@ dialog{overscroll-behavior:contain}
 #app-shell .brand-mark { width: 32px; height: 32px; padding: 4px; background: #111c35; border-radius: 8px; }
 #app-shell :is(.brand-wordmark, #view-title, .session-title, .device-hero-copy h2, .device-metric strong, .device-metric code, .capability-card strong, .session-workspace-head h2) { color: var(--ink); }
 #app-shell :is(.subsection-head, .terminal-toolbar-label, .auth-chip, .device-table-head) { color: var(--muted); }
+#app-shell :is(.settings-card h2, .first-device h3, .connection-health h2) { color: var(--ink); }
+#app-shell .connection-health p { color: var(--muted); }
+#app-shell .connection-health.verified h2 { color: var(--good); }
+#enroll-dialog :is(.quick-install, .pair-approval) h3 { color: var(--ink); }
 #app-shell .session-kind-icon { background: var(--surface-soft); color: var(--accent); border-color: var(--line); }
 #enroll-dialog .code-box { background: var(--surface-soft); border-color: var(--line); }
 #app-shell .sidebar nav { gap: 4px; }
@@ -1048,10 +1052,11 @@ dialog{overscroll-behavior:contain}
   #app-shell { grid-template-columns: 68px minmax(0, 1fr); }
   #app-shell .sidebar { padding-inline: 8px; }
   #app-shell .brand { padding: 0; }
-  #app-shell .nav { padding-inline: 4px; }
+  #app-shell .brand .brand-wordmark { display: none; }
+  #app-shell .nav { padding-inline: 4px; font-size: 0; gap: 0; justify-content: center; }
+  #app-shell .nav > span:not(.nav-icon) { display: none; }
   #app-shell .sidebar-foot { padding-inline: 0; flex-direction: column; text-align: center; }
-  #app-shell .sidebar-foot div { display: block; }
-  #app-shell .sidebar-foot strong { font-size: 10px; }
+  #app-shell .sidebar-foot div { display: none; }
 }
 @media (max-width: 700px) {
   #app-shell { display: block; }
