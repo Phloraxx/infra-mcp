@@ -1,6 +1,55 @@
 const state={health:null,devices:[],sessions:[],activity:[],oauthClients:[],platform:'unix',enrollment:null,device:null,tab:'overview',attachment:null,file:null,listing:null,routeVersion:0,authEpoch:0,authenticated:false,loginMethod:'password',events:null,streamHealthy:false,refreshPromise:null,refreshPending:false,refreshTimer:null,lastRefresh:0};
 const $=s=>document.querySelector(s);const $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function setText(node,text){if(node.textContent!==text)node.textContent=text;}
+function setBoardMessage(selector,message){setText($(selector),message);}
+function updateContent(node,html){if(node.innerHTML!==html)node.innerHTML=html;}
+const listTemplates=new WeakMap();
+// Retain row controls across polling. Defer cosmetic changes to a focused row
+// until focus leaves it. A removed or changed action must update immediately.
+function updateRows(node,html){
+  const template=document.createElement('template');
+  template.innerHTML=html;
+  const oldRows=new Map([...node.children].filter(row=>row.dataset.rowKey).map(row=>[row.dataset.rowKey,row]));
+  const desired=[...template.content.children].map(next=>{
+    const old=oldRows.get(next.dataset.rowKey);
+    if(!old)return next;
+    if(old.isEqualNode(next)){if(listTemplates.has(old))listTemplates.set(old,null);return old;}
+    if(!old.contains(document.activeElement))return next;
+    const oldControls=[...old.querySelectorAll('button')];
+    const nextControls=[...next.querySelectorAll('button')];
+    if(oldControls.length!==nextControls.length||!oldControls.every((button,i)=>button.isEqualNode(nextControls[i])))return next;
+    // Keep this control usable and apply the freshest row when focus leaves.
+    if(!listTemplates.has(old))old.addEventListener('focusout',event=>{
+      if(old.contains(event.relatedTarget))return;
+      const replacement=listTemplates.get(old);
+      if(replacement)old.replaceWith(replacement);
+      listTemplates.delete(old);
+    });
+    listTemplates.set(old,next);
+    return old;
+  });
+  if(desired.length===1&&!desired[0].dataset.rowKey&&node.children.length===1&&node.firstElementChild.isEqualNode(desired[0]))return;
+  const keep=new Set(desired);
+  for(const child of [...node.children])if(!keep.has(child))child.remove();
+  // Do not detach the focused row even when the server changes sort order.
+  const focused=desired.find(row=>row.contains(document.activeElement));
+  if(focused){
+    const index=desired.indexOf(focused);
+    let next=focused;
+    for(const row of desired.slice(0,index).reverse()){
+      if(row!==next.previousElementSibling)node.insertBefore(row,next);
+      next=row;
+    }
+    let previous=focused;
+    for(const row of desired.slice(index+1)){
+      if(row!==previous.nextElementSibling)node.insertBefore(row,previous.nextElementSibling);
+      previous=row;
+    }
+  }else{
+    desired.forEach((row,index)=>{if(row!==node.children[index])node.insertBefore(row,node.children[index]||null);});
+  }
+}
 // Local, literal SVGs. No CDN/icon font and no interpolated user markup.
 const iconShapes=Object.freeze({
 monitor:'<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
@@ -100,7 +149,7 @@ async function jsonFetch(url,options={}){
   });
 }
 function showSignedOut(){state.authenticated=false;state.events?.close();state.events=null;state.streamHealthy=false;clearTimeout(state.refreshTimer);state.refreshTimer=null;$('#app-shell').classList.add('hidden');$('#signin').classList.remove('hidden');$('#login-submit').disabled=false;$('#login-submit').textContent='Sign in';}
-function showSignedIn(){state.authenticated=true;$('#signin').classList.add('hidden');$('#app-shell').classList.remove('hidden');}
+function showSignedIn(){state.authenticated=true;render();renderOAuthClients();$('#signin').classList.add('hidden');$('#app-shell').classList.remove('hidden');}
 async function authStatus(){
   try{const v=await requestWithDeadline('/api/auth/session',{credentials:'same-origin'},async response=>{if(!response.ok)throw new Error('Authentication status unavailable');return response.json();});state.loginMethod=v.login_method||'password';$('#username-label').classList.toggle('hidden',state.loginMethod!=='password');$('#login-username').required=state.loginMethod==='password';$('#password-label').textContent=state.loginMethod==='password'?'Password':'Admin credential';$('#password-change').classList.toggle('hidden',state.loginMethod!=='password');$('#auth-state').textContent=v.authenticated?'Signed in':'Signed out';if(v.authenticated)showSignedIn();else showSignedOut();return !!v.authenticated;}
   catch(error){showSignedOut();$('#login-error').textContent='Cannot reach Infra. Try again shortly.';return false;}
@@ -119,12 +168,21 @@ $('#password-change').addEventListener('submit',async event=>{
   catch(error){$('#password-result').textContent=error.message;}finally{button.disabled=false;}
 });
 function showView(name,title,subtitle){
-  $$('.view').forEach(v=>v.classList.toggle('active',v.id===name));
+  const previous=$('.view.active'),next=$('#'+name);
+  const moveFocus=previous!==next&&previous?.contains(document.activeElement);
+  if(previous!==next){
+    previous?.classList.remove('active','view-enter');
+    next.classList.add('active','view-enter');
+    window.scrollTo(0,0);
+  }
   const section=name==='device-detail'?'devices':name==='session-detail'?'sessions':name;
   $$('.nav').forEach(v=>{const active=v.dataset.view===section;v.classList.toggle('active',active);if(active)v.setAttribute('aria-current','page');else v.removeAttribute('aria-current');});
-  $('#view-title').textContent=title;$('#view-subtitle').textContent=subtitle;$('#breadcrumb-view').textContent=name==='device-detail'?'Device':name==='session-detail'?'Session':'Workspace';
+  setBoardMessage('#view-title',title);setBoardMessage('#view-subtitle',subtitle);
+  setBoardMessage('#breadcrumb-view',name==='device-detail'?'Devices / Detail':name==='session-detail'?'Sessions / Detail':'Workspace');
+  if(moveFocus)$('#view-title').focus({preventScroll:true});
 }
-function setView(name){location.hash=name;route();}
+function setView(name){if(location.hash!=='#'+name)location.hash=name;route();}
+$('.skip-link').addEventListener('click',event=>{event.preventDefault();$('#main-content').focus();});
 $$('.nav').forEach(b=>b.addEventListener('click',()=>setView(b.dataset.view)));
 $$('[data-view-target]').forEach(b=>b.addEventListener('click',()=>setView(b.dataset.viewTarget)));
 function relative(ms){if(!ms)return 'never';const sec=Math.max(0,Math.floor((Date.now()-ms)/1000));if(sec<5)return 'just now';if(sec<60)return `${sec}s ago`;if(sec<3600)return `${Math.floor(sec/60)}m ago`;if(sec<86400)return `${Math.floor(sec/3600)}h ago`;return `${Math.floor(sec/86400)}d ago`;}
@@ -144,30 +202,62 @@ function reconnectExplanation(d){
 function deviceRow(d){
   const status=deviceState(d),work=(d.active_jobs||0)+(d.active_terminals||0)+(d.active_transfers||0),caps=d.capabilities||[];
   const shown=caps.slice(0,3).map(c=>`<span class="pill">${esc(capabilityLabel(c))}</span>`).join(''),more=caps.length>3?`<span class="pill more">+${caps.length-3}</span>`:'';
-  return `<div class="device-row"><div class="device-primary"><div class="device-avatar ${d.online&&!d.revoked?'online':''}">${platformIcon(d.platform)}</div><div class="device-primary-text"><button class="device-link" data-device="${esc(d.device_id)}">${esc(d.device_name)}</button><div class="device-meta">${esc(d.platform)} · ${esc(d.arch)} · ${d.online?'connected now':`seen ${relative(d.last_seen_unix_ms)}`}</div></div></div><div class="caps">${shown}${more}</div><div class="work-count">${work?`${work} active`:'—'}</div><div class="status ${status}">${status[0].toUpperCase()+status.slice(1)}</div></div>`;
+  return `<div class="device-row" data-row-key="${esc(d.device_id)}"><div class="device-primary"><div class="device-avatar ${d.online&&!d.revoked?'online':''}">${platformIcon(d.platform)}</div><div class="device-primary-text"><button class="device-link" data-device="${esc(d.device_id)}">${esc(d.device_name)}</button><div class="device-meta">${esc(d.platform)} · ${esc(d.arch)} · ${d.online?'connected now':`seen ${relative(d.last_seen_unix_ms)}`}</div></div></div><div class="caps">${shown}${more}</div><div class="work-count">${work?`${work} active`:'—'}</div><div class="status ${status}">${status[0].toUpperCase()+status.slice(1)}</div></div>`;
 }
 function sessionRow(s){
   const kind=String(s.kind||'session'),status=String(s.status||'unknown');
-  return `<div class="session-row"><div class="session-kind-icon ${esc(kind)}">${kindIcon(kind)}</div><div><button class="device-link" data-session="${esc(s.id)}" data-device="${esc(s.device_id)}" data-kind="${esc(kind)}">${esc(s.device_name)} · ${esc(kind)}</button><div class="session-meta">${esc(status)} · started ${relative(s.started_at_unix_ms)}${s.device_online?'':' · device offline'} · ${esc(s.id)}</div></div><span class="pill">${esc(status)}</span></div>`;
+  return `<div class="session-row" data-row-key="${esc(JSON.stringify([s.device_id,kind,s.id]))}"><div class="session-kind-icon ${esc(kind)}">${kindIcon(kind)}</div><div><button class="device-link" data-session="${esc(s.id)}" data-device="${esc(s.device_id)}" data-kind="${esc(kind)}">${esc(s.device_name)} · ${esc(kind)}</button><div class="session-meta">Started ${relative(s.started_at_unix_ms)}${s.device_online?'':' · device offline'} · ${esc(s.id)}</div></div><span class="status session-state ${esc(status)}">${esc(status.replaceAll('_',' '))}</span></div>`;
 }
 function activityRow(a){
   const outcome=String(a.outcome||'');const state=outcome==='ok'||outcome==='success'?'ok':outcome.includes('fail')||outcome.includes('error')?'failed':'';
   return `<div class="activity-row"><div class="activity-dot ${state}"></div><div><div class="session-title">${esc(a.action)}${a.device_name?` · ${esc(a.device_name)}`:''}</div><div class="session-meta">${relative(a.at_unix_ms)} · ${esc(outcome)}${a.request_id?` · ${esc(a.request_id)}`:''}</div></div></div>`;
 }
-function activeSession(s){return ['running','starting','canceling','uploading','downloading','ready'].includes(s.status);}
+function activeSession(s){return ['running','starting','canceling','in_progress','uploading','downloading','ready'].includes(s.status);}
+function renderFleet(loaded){
+  const devices=state.devices.filter(device=>!device.revoked);
+  const disconnected=devices.filter(device=>!device.online);
+  const affected=disconnected[0];
+  const label=state.snapshotError?(loaded?'Last confirmed data':'Gateway unavailable'):(loaded?'Gateway online':'Connecting to gateway');
+  setBoardMessage('#fleet-gateway',label);
+  $('#fleet-gateway').classList.toggle('is-online',loaded&&!state.snapshotError);
+  const title=state.snapshotError&&!loaded?'Gateway unavailable':!loaded?'Checking fleet health':
+    affected?disconnected.length+(disconnected.length===1?' device offline':' devices offline'):
+    devices.length?'All devices online':'Add your first device';
+  setBoardMessage('#fleet-title',title);
+  setBoardMessage('#overview-availability',affected?
+    affected.device_name+' · last seen '+relative(affected.last_seen_unix_ms):
+    loaded?(devices.length?devices.length+' connected to the gateway.':'Install Infra and approve its pairing request.'):
+    state.snapshotError?'Infra will retry the connection.':'Checking device connections…');
+  const next=affected?
+    '<div data-row-key="'+esc(affected.device_id)+'"><button class="secondary" data-device="'+esc(affected.device_id)+'">Inspect '+esc(affected.device_name)+'</button></div>':
+    loaded&&!devices.length?'<button class="secondary" data-add-device>Add a device</button>':'';
+  updateRows($('#fleet-next'),next);
+  const visible=[...disconnected,...devices.filter(device=>device.online)].slice(0,4);
+  updateRows($('#fleet-nodes'),visible.map(device=>{
+    const status=deviceState(device);
+    const word=status.charAt(0).toUpperCase()+status.slice(1);
+    return '<div class="fleet-branch'+(device.online?'':' offline')+'" data-row-key="'+esc(device.device_id)+'">'+
+      '<div class="fleet-node"><button data-device="'+esc(device.device_id)+'">'+platformIcon(device.platform)+
+      '<span>'+esc(device.device_name)+'</span></button><span class="fleet-node-state">'+esc(word)+'</span></div></div>';
+  }).join('')||'<div class="fleet-empty">'+(loaded?'No devices enrolled':state.snapshotError?'Status unavailable':'Loading connections…')+'</div>');
+}
 function render(){
   const online=state.devices.filter(d=>d.online&&!d.revoked).length,offline=state.devices.filter(d=>!d.online&&!d.revoked).length,revoked=state.devices.filter(d=>d.revoked).length,active=state.sessions.filter(activeSession).length;
-  const metrics=[['Connected',online,'online','check'],['Offline',offline,'offline','offline'],['Active sessions',active,'work','terminal'],['Total devices',state.devices.length-revoked,'enrolled','devices']];
-  const indicator=$('#overview-availability');if(indicator){indicator.classList.toggle('has-offline',offline>0);indicator.innerHTML='<span class="availability-dot"></span>'+online+' of '+(state.devices.length-revoked)+' connected';}
-  $('#summary').innerHTML=metrics.map(([k,v,c,i])=>`<div class="summary-card ${c}"><div class="metric-top"><span>${k}</span><span class="metric-icon">${icon(i)}</span></div><strong>${v}</strong></div>`).join('');
-  const devices=state.devices.length?state.devices.map(deviceRow).join(''):emptyState('No devices enrolled yet.','devices');
-  $('#all-devices').innerHTML=devices;applyDeviceSearch();
-  $('#overview-devices').innerHTML=state.devices.length?state.devices.slice(0,5).map(deviceRow).join(''):'<div class="first-device">'+icon('devices')+'<h3>Add your first computer</h3><p>Install Infra, compare the pairing codes, and approve it here.</p><button class="primary" data-add-device>Add a device</button></div>';
+  const enrolled=state.devices.length-revoked;
+  const metrics=[['Devices',enrolled,'enrolled','devices'],['Connected',online,'online','check'],['Disconnected',offline,'offline','offline'],['Active sessions',active,'work','terminal']];
+  const loaded=state.lastRefresh>0;
+  renderFleet(loaded);
+  updateContent($('#summary'),loaded?metrics.map(([label,value,style,glyph])=>'<div class="summary-card '+style+'"><div class="metric-top"><span>'+label+'</span><span class="metric-icon">'+icon(glyph)+'</span></div><strong>'+value+'</strong></div>').join(''):'');
+  const unavailable=message=>loaded?message:state.snapshotError?'Could not load this view. The gateway will retry.':'Loading from the gateway…';
+  const devices=state.devices.length?state.devices.map(deviceRow).join(''):emptyState(unavailable('No devices enrolled yet.'),'devices');
+  updateRows($('#all-devices'),devices);applyDeviceSearch();
+  updateRows($('#overview-devices'),state.devices.length?state.devices.slice(0,5).map(deviceRow).join(''):loaded?'<div class="first-device">'+icon('devices')+'<h3>Add your first device</h3><p>Install Infra, compare the pairing codes, and approve it here.</p><button class="primary" data-add-device>Add a device</button></div>':emptyState(unavailable(''),'devices'));
   const sessions=state.sessions.filter(activeSession);renderSessionList();
-  $('#overview-sessions').innerHTML=sessions.length?sessions.slice(0,6).map(sessionRow).join(''):emptyState('No sessions running right now.','terminal');
-  $('#activity-list').innerHTML=state.activity.length?state.activity.map(activityRow).join(''):emptyState('No operational activity recorded yet.','activity');
-  const attention=[];state.devices.filter(d=>!d.revoked&&!d.online).forEach(d=>attention.push(`<div class="attention-row"><div class="session-title">${esc(d.device_name)} is ${esc(deviceState(d))}</div><div class="session-meta">Last seen ${relative(d.last_seen_unix_ms)}. ${esc(reconnectExplanation(d))}</div><button class="secondary" data-device="${esc(d.device_id)}">Review connection</button></div>`));
-  $('#attention').innerHTML=attention.join('');$('#attention-section').classList.toggle('hidden',attention.length===0);renderDevice();
+  updateRows($('#overview-sessions'),sessions.length?sessions.slice(0,6).map(sessionRow).join(''):emptyState(unavailable('No active sessions.'),'terminal'));
+  updateContent($('#activity-list'),state.activity.length?state.activity.map(activityRow).join(''):emptyState(unavailable('No activity recorded yet.'),'activity'));
+  updateContent($('#overview-activity'),state.activity.length?state.activity.slice(0,4).map(activityRow).join(''):emptyState(unavailable('No activity recorded yet.'),'activity'));
+  const attention=[];state.devices.filter(d=>!d.revoked&&!d.online).forEach(d=>attention.push(`<div class="attention-row" data-row-key="${esc(d.device_id)}"><div><div class="session-title">${esc(d.device_name)} is ${esc(deviceState(d))}</div><div class="session-meta">Last seen ${relative(d.last_seen_unix_ms)}. ${esc(reconnectExplanation(d))}</div></div><button class="secondary" data-device="${esc(d.device_id)}">Review connection</button></div>`));
+  updateRows($('#attention'),attention.join(''));$('#attention-section').classList.toggle('hidden',attention.length===0);renderDevice();
 }
 // Merge bursts of SSE notifications and periodic fallbacks into a single in-flight
 // snapshot request. Never allow an older authenticated request to overwrite newer state.
@@ -175,14 +265,15 @@ async function refresh(){
   if(!state.authenticated)return;
   if(state.refreshPromise){state.refreshPending=true;return state.refreshPromise;}
   const epoch=state.authEpoch;
+  refreshOAuthClients();
   const pending=(async()=>{
     try{
       const {devices,sessions,activity}=await jsonFetch('/api/overview');
       if(epoch!==state.authEpoch)return;
-      state.devices=devices;state.sessions=sessions;state.activity=activity;state.oauthClients=Array.isArray(oauthClients)?oauthClients:[];
+      state.devices=devices;state.sessions=sessions;state.activity=activity;state.snapshotError=false;
       state.lastRefresh=Date.now();
       $('#gateway-dot').classList.add('online');
-      $('#gateway-label').textContent='Gateway online';
+      setBoardMessage('#gateway-label','Gateway online');
       $('#gateway-label').removeAttribute('title');
       render();
       if(location.hash.startsWith('#session/')&&!state.attachment)route();
@@ -193,7 +284,9 @@ async function refresh(){
         $('#gateway-label').textContent='Sign in required';
         $('#auth-state').textContent='Signed out';showSignedOut();
       }else{
-        $('#gateway-label').textContent=state.lastRefresh?'Connection lost · showing last confirmed data':'Gateway unavailable';
+        state.snapshotError=true;
+        setBoardMessage('#gateway-label',state.lastRefresh?'Last confirmed data':'Gateway unavailable');
+        render();
         $('#gateway-label').title=error.message;
         console.error(error);
       }
@@ -202,10 +295,12 @@ async function refresh(){
   state.refreshPromise=pending;
   try{await pending;}
   finally{
-    if(state.refreshPromise===pending)state.refreshPromise=null;
-    if(state.refreshPending&&state.authenticated){
-      state.refreshPending=false;
-      scheduleRefresh();
+    if(state.refreshPromise===pending){
+      state.refreshPromise=null;
+      if(state.refreshPending&&state.authenticated){
+        state.refreshPending=false;
+        scheduleRefresh();
+      }
     }
   }
 }
@@ -243,17 +338,21 @@ function updateQuickInstall(){
   $('#quick-install-command').textContent=state.platform==='windows'
     ? windows
     : 'curl -fsSL '+shellQuote(base+'/install.sh')+' | sh';
+  $$('[data-quick-platform],[data-platform]').forEach(tab=>{
+    const selected=(tab.dataset.quickPlatform||tab.dataset.platform)===state.platform;
+    tab.classList.toggle('active',selected);
+    tab.setAttribute('aria-pressed',String(selected));
+  });
 }
 $$('[data-quick-platform]').forEach(tab=>tab.addEventListener('click',()=>{
   state.platform=tab.dataset.quickPlatform;
-  $$('[data-quick-platform]').forEach(t=>t.classList.toggle('active',t===tab));
-  updateQuickInstall();
+  updateQuickInstall();updateInstallCommand();
 }));
 $('#copy-quick-install').addEventListener('click',async()=>{
   try{
     await navigator.clipboard.writeText($('#quick-install-command').textContent);
     $('#copy-quick-install').textContent='Copied';
-    setTimeout(()=>$('#copy-quick-install').textContent='Copy install command',1200);
+    setTimeout(()=>$('#copy-quick-install').textContent='Copy command',1200);
   }catch(error){$('#pair-error').textContent='Clipboard unavailable. Select and copy the command above.';}
 });
 updateQuickInstall();
@@ -269,7 +368,8 @@ function renderPairFlow(){
   $('#quick-install').classList.toggle('hidden',!!flow?.approved);
   $('.legacy-enrollment').classList.toggle('hidden',!!flow);
   $('#pair-approval-copy').classList.toggle('hidden',!!flow);
-  $('#pair-heading').textContent=verified?'3. Computer connected':flow?.approved?'3. Check connection':'2. Approve this computer';
+  setBoardMessage('#pair-step',flow?.approved?'3':'2');
+  setBoardMessage('#pair-heading',verified?'Computer connected':flow?.approved?'Check connection':'Approve this computer');
   $('#pair-result').classList.toggle('pair-verified',verified);
   $('#pending-pairs').classList.toggle('hidden',!!flow);
   $('#pair-actions').classList.toggle('hidden',!flow);
@@ -288,7 +388,7 @@ function renderPairFlow(){
     missing:'This pairing request is no longer available. Run setup again on that computer, then choose Add another device to review a new request.',
     pending:'Approval has not been recorded. Review the pairing request and compare the codes on both screens before approving.',
     stale:'The last connection check expired. Check the connection again before opening the device.'};
-  $('#pair-result').textContent=messages[flow.phase]||messages.observing;
+  setBoardMessage('#pair-result',messages[flow.phase]||messages.observing);
 }
 function startPairPolling(){
   stopPairPolling();
@@ -306,13 +406,13 @@ async function refreshPendingPairs(run){
       const pairs=await jsonFetch('/api/pair/requests',options);
       if(!current())return;
       $('#pair-error').textContent='';
-      $('#pending-pairs').innerHTML=pairs.length?pairs.map(pair=>
-        '<div class="pending-pair">'+
+      updateRows($('#pending-pairs'),pairs.length?pairs.map(pair=>
+        '<div class="pending-pair" data-row-key="'+esc(pair.request_id)+'">'+
         '<div class="pending-pair-head"><strong>'+esc(pair.device_name)+'</strong><span class="muted small">'+esc(pair.platform)+' · '+esc(pair.arch)+'</span></div>'+
         '<div class="pending-code">Compare: <strong>'+esc(pair.verification_code)+'</strong></div>'+
         '<div class="row-actions"><button type="button" class="primary" data-pair-action="approve" data-pair-id="'+esc(pair.request_id)+'" data-pair-code="'+esc(pair.verification_code)+'">Approve this computer</button>'+
         '<button type="button" class="secondary" data-pair-action="reject" data-pair-id="'+esc(pair.request_id)+'">Reject</button></div></div>'
-      ).join(''):'<p class="muted small">No computers are requesting approval yet.</p>';
+      ).join(''):'<p class="muted small">Waiting for a pairing request. Keep Infra running on your computer.</p>');
       return;
     }
     if(flow.phase==='verified'){
@@ -365,7 +465,7 @@ $('#pending-pairs').addEventListener('click',async event=>{
   clearTimeout(pairPollTimer);pairPollTimer=null;run.paused=true;
   if(action==='approve'){
     const flow={id,phase:'approving',approved:false};resetPairWait(flow);pairFlow=flow;
-    $('#pair-error').textContent='';renderPairFlow();
+    $('#pair-error').textContent='';renderPairFlow();$('#pair-result').focus({preventScroll:true});
     try{
       await jsonFetch('/api/pair/'+encodeURIComponent(id)+'/approve',
         {...options,method:'POST',body:JSON.stringify({verification_code:button.dataset.pairCode})});
@@ -376,17 +476,17 @@ $('#pending-pairs').addEventListener('click',async event=>{
     }
   }else{
     $$('#pending-pairs button').forEach(control=>control.disabled=true);
-    try{await jsonFetch('/api/pair/'+encodeURIComponent(id)+'/reject',{...options,method:'POST'});if(pairRunCurrent(run))$('#pair-result').textContent='Pairing request rejected.';}
+    try{await jsonFetch('/api/pair/'+encodeURIComponent(id)+'/reject',{...options,method:'POST'});if(pairRunCurrent(run)){$('#pair-result').textContent='Pairing request rejected.';$('#pair-result').focus({preventScroll:true});}}
     catch(error){if(pairRunCurrent(run))$('#pair-error').textContent=error.message;}
     finally{if(pairRunCurrent(run))startPairPolling();}
   }
 });
 $('#pair-check').addEventListener('click',()=>{
   if(!pairFlow)return;
-  pairFlow.phase='observing';resetPairWait(pairFlow);$('#pair-error').textContent='';renderPairFlow();startPairPolling();
+  pairFlow.phase='observing';resetPairWait(pairFlow);$('#pair-error').textContent='';renderPairFlow();$('#pair-result').focus({preventScroll:true});startPairPolling();
 });
 $('#pair-another').addEventListener('click',()=>{
-  pairFlow=null;$('#pair-result').textContent='';$('#pair-error').textContent='';renderPairFlow();startPairPolling();
+  pairFlow=null;$('#pair-result').textContent='';$('#pair-error').textContent='';renderPairFlow();$('#enroll-dialog .icon-button').focus({preventScroll:true});startPairPolling();
 });
 $('#pair-open').addEventListener('click',()=>{
   if(pairFlow?.phase!=='verified')return;
@@ -398,13 +498,17 @@ $('#add-device').addEventListener('click',()=>{
   $('#enroll-start').classList.remove('hidden');$('#enroll-result').classList.add('hidden');
   $('#pair-result').textContent='';$('#pair-error').textContent='';
   if(pairFlow){pairFlow.phase='observing';resetPairWait(pairFlow);}
+  if(!pairFlow)updateRows($('#pending-pairs'),'<p class="muted small">Checking for computers…</p>');
   $('#enroll-dialog').showModal();renderPairFlow();startPairPolling();
 });
 $('#create-enrollment').addEventListener('click',async()=>{const button=$('#create-enrollment');button.disabled=true;button.textContent='Creating…';try{state.enrollment=await jsonFetch('/api/enrollments',{method:'POST',body:JSON.stringify({ttl_seconds:300})});$('#enrollment-code').textContent=state.enrollment.code;$('#enrollment-expiry').textContent=`Expires ${new Date(state.enrollment.expires_at_unix_ms).toLocaleTimeString()}`;$('#enroll-start').classList.add('hidden');$('#enroll-result').classList.remove('hidden');updateInstallCommand();}catch(error){alert(error.message);}finally{button.disabled=false;button.textContent='Create enrollment code';}});
 function gatewayWs(){const url=new URL(location.href);url.protocol=url.protocol==='https:'?'wss:':'ws:';url.pathname='/agent';url.search='';url.hash='';return url.toString();}
 function updateInstallCommand(){if(!state.enrollment)return;const code=state.enrollment.code;const name=$('#device-name').value.trim();const nameArg=name?` --name ${shellQuote(name)}`:'';if(state.platform==='unix'){const script=`${location.origin}/downloads/install.sh`;$('#install-command').textContent=`curl -fsSL ${shellQuote(script)} | sh -s -- --gateway ${shellQuote(gatewayWs())} --code ${shellQuote(code)}${nameArg}`;}else{const script=`${location.origin}/downloads/install.ps1`;const psName=name?` -Name ${psQuote(name)}`:'';$('#install-command').textContent=powershellInstallerCommand(script,` -Gateway ${psQuote(gatewayWs())} -Code ${psQuote(code)}${psName}`);}}
 function shellQuote(s){return `'${String(s).replaceAll("'","'\\''")}'`; }function psQuote(s){return `'${String(s).replaceAll("'","''")}'`;}
-$$('.tab[data-platform]').forEach(tab=>tab.addEventListener('click',()=>{state.platform=tab.dataset.platform;$$('.tab').forEach(t=>t.classList.toggle('active',t===tab));updateInstallCommand();}));$('#device-name').addEventListener('input',updateInstallCommand);$('#copy-command').addEventListener('click',async()=>{await navigator.clipboard.writeText($('#install-command').textContent);$('#copy-command').textContent='Copied';setTimeout(()=>$('#copy-command').textContent='Copy',1200);});
+$$('.tab[data-platform]').forEach(tab=>tab.addEventListener('click',()=>{state.platform=tab.dataset.platform;updateQuickInstall();updateInstallCommand();}));$('#device-name').addEventListener('input',updateInstallCommand);$('#copy-command').addEventListener('click',async()=>{
+  try{await navigator.clipboard.writeText($('#install-command').textContent);$('#copy-command').textContent='Copied';setTimeout(()=>$('#copy-command').textContent='Copy',1200);}
+  catch{setBoardMessage('#pair-error','Clipboard unavailable. Select and copy the command.');}
+});
 $('#device-rename').addEventListener('click',()=>{
   const device=currentDevice();
   if(!device)return;
@@ -436,8 +540,8 @@ function navigateDevice(id,tab='overview'){location.hash=`device/${encodeURIComp
 function navigateSession(device,kind,id){location.hash=`session/${encodeURIComponent(device)}/${kind}/${id}`;}
 function route(){
   if(!state.authenticated)return;
+  if(state.lastRoute!==location.hash){state.lastRoute=location.hash;state.routeVersion++;}
   const parts=location.hash.slice(1).split('/').map(p=>{try{return decodeURIComponent(p);}catch{return '';}});
-  state.routeVersion++;
   const key=parts.slice(0,4).join('/');
   if(state.attachment&&state.attachment.key!==key)detachSession();
   if(parts[0]==='add-device'){
@@ -451,7 +555,7 @@ function route(){
     showView('session-detail','Session','Attach to persistent work on your device.');
     if(!state.attachment&&state.devices.length)attachSession(parts[1],parts[2],parts[3],key);
   }else{
-    const titles={overview:['Overview','Your private control plane at a glance.'],devices:['Devices','Reachability and capability across your fleet.'],sessions:['Sessions','Persistent work that survives navigation and reconnects.'],activity:['Activity','A compact operational trail from this gateway.'],settings:['Settings','Account and dashboard session controls.']};
+    const titles={overview:['Overview','Monitor devices and pick up running work.'],devices:['Devices','Manage computers connected to Infra.'],sessions:['Sessions','Find and resume terminals, jobs and transfers.'],activity:['Activity','Review recent operations and their outcomes.'],settings:['Settings','Manage account access and connected clients.']};
     const name=titles[parts[0]]?parts[0]:'overview';showView(name,...titles[name]);
   }
 }
@@ -497,17 +601,19 @@ document.addEventListener('keydown',event=>{
 });
 function renderSessionList(){
   const select=$('#session-device'),chosen=select.value;
-  select.innerHTML='<option value="">All devices</option>'+state.devices.map(d=>`<option value="${esc(d.device_id)}">${esc(d.device_name)}</option>`).join('');select.value=chosen;
+  const options='<option value="">All devices</option>'+state.devices.map(d=>`<option value="${esc(d.device_id)}">${esc(d.device_name)}</option>`).join('');
+  if(select!==document.activeElement&&select.innerHTML!==options){select.innerHTML=options;select.value=[...select.options].some(option=>option.value===chosen)?chosen:'';}
   const kind=$('#session-kind').value;
   const rows=state.sessions.filter(s=>(!select.value||s.device_id===select.value)&&(!kind||s.kind===kind));
-  $('#all-sessions').innerHTML=rows.length?rows.map(sessionRow).join(''):emptyState('No sessions match these filters.','inbox');
+  const empty=state.lastRefresh?(select.value||kind?'No sessions match these filters.':'No sessions yet.'):state.snapshotError?'Sessions unavailable. The gateway will retry.':'Loading sessions…';
+  updateRows($('#all-sessions'),rows.length?rows.map(sessionRow).join(''):emptyState(empty,'inbox'));
 }
-$('#session-device').addEventListener('change',renderSessionList);$('#session-kind').addEventListener('change',renderSessionList);
+$('#session-device').addEventListener('change',renderSessionList);$('#session-device').addEventListener('blur',renderSessionList);$('#session-kind').addEventListener('change',renderSessionList);
 function renderDevice(){
   if(!$('#device-detail').classList.contains('active'))return;
   const d=currentDevice();
   if(!d){$('#device-summary').textContent='Device unavailable. Sign in or return to Devices.';$$('.device-pane').forEach(p=>p.classList.add('hidden'));return;}
-  $('#view-title').textContent=d.device_name;
+  setBoardMessage('#view-title',d.device_name);
   const status=deviceState(d);
   $('#device-summary').innerHTML=`<div class="device-hero-head"><div class="device-hero-avatar ${d.online&&!d.revoked?'online':''}">${platformIcon(d.platform)}</div><div class="device-hero-copy"><span class="eyebrow">DEVICE</span><h2>${esc(d.device_name)}</h2><p>${esc(d.platform)} · ${esc(d.arch)} · Infra ${esc(d.agent_version)}</p></div><span class="status ${status}">${status}</span></div><div class="device-metrics"><div class="device-metric"><span>Last seen</span><strong>${relative(d.last_seen_unix_ms)}</strong></div><div class="device-metric"><span>Terminals</span><strong>${d.active_terminals||0}</strong></div><div class="device-metric"><span>Jobs</span><strong>${d.active_jobs||0}</strong></div><div class="device-metric"><span>Transfers</span><strong>${d.active_transfers||0}</strong></div><div class="device-metric"><span>Device ID</span><code>${esc(d.device_id)}</code></div></div>${d.online?'':`<p class="small muted" style="margin-top:12px">${esc(reconnectExplanation(d))} Session state shown here is the last reported state.</p>`}`;
   const caps=new Set(d.capabilities||[]);
@@ -515,12 +621,17 @@ function renderDevice(){
   $('#device-capabilities').innerHTML=defs.map(([name,cap,iconName])=>{const iconSvg=icon(iconName);const advertised=caps.has(cap),availableNow=advertised&&d.online;return `<div class="capability-card ${availableNow?'available':''}"><div class="cap-icon">${iconSvg}</div><strong>${name}</strong><p>${advertised?(d.online?'Available':'Device offline'):'Not advertised'}</p></div>`;}).join('');
   $$('#device-tabs .tab').forEach(t=>{const active=t.dataset.deviceTab===state.tab;t.classList.toggle('active',active);t.setAttribute('aria-pressed',String(active));});
   renderConnectionHealth(d);
-  $$('.device-pane').forEach(p=>p.classList.toggle('hidden',p.id!==`device-${state.tab}`));
+  $$('.device-pane').forEach(p=>{
+    const active=p.id===`device-${state.tab}`;
+    if(active&&p.classList.contains('hidden'))p.classList.add('pane-enter');
+    if(!active)p.classList.remove('pane-enter');
+    p.classList.toggle('hidden',!active);
+  });
   $('#terminal-open button').disabled=!available();$('#device-status').disabled=!available()||(state.health?.device===d.device_id&&state.health.status==='checking');$$('#files-browse button').forEach(b=>b.disabled=!available()||fileBrowseBusy);renderFilePaging();
   if(!$('#terminal-command').value||$('#terminal-command').dataset.device!==d.device_id){$('#terminal-command').value=d.platform==='windows'?'powershell.exe -NoLogo':d.platform==='macos'||d.platform==='darwin'?'/bin/zsh -l':'/bin/sh -i';$('#terminal-command').dataset.device=d.device_id;}
   const sessions=state.sessions.filter(s=>s.device_id===d.device_id);
-  $('#device-sessions').innerHTML=sessions.length?sessions.map(sessionRow).join(''):emptyState('No sessions on this device.','terminal');
-  const terminals=sessions.filter(s=>s.kind==='terminal');$('#device-terminals').innerHTML=terminals.length?terminals.map(sessionRow).join(''):emptyState('No terminals are running. Open one above.','terminal');
+  updateRows($('#device-sessions'),sessions.length?sessions.map(sessionRow).join(''):emptyState('No sessions on this device.','terminal'));
+  const terminals=sessions.filter(s=>s.kind==='terminal');updateRows($('#device-terminals'),terminals.length?terminals.map(sessionRow).join(''):emptyState('No terminals are running. Open one above.','terminal'));
   const activity=state.activity.filter(a=>a.device_id===d.device_id);$('#device-activity').innerHTML=activity.length?activity.map(activityRow).join(''):emptyState('No recent activity for this device.','activity');
 }
 async function operation(device,op){
@@ -573,7 +684,11 @@ $('#terminal-open').addEventListener('submit',event=>{
 function clearPrivateViews(){
   state.health=null;$('#device-diagnostics').open=false;
   stopPairPolling();pairFlow=null;$('#pending-pairs').replaceChildren();$('#pair-result').textContent='';$('#pair-error').textContent='';renderPairFlow();
-  state.authEpoch++;state.refreshPending=false;state.devices=[];state.sessions=[];state.activity=[];state.file=null;state.enrollment=null;detachSession();
+  state.authEpoch++;state.refreshPromise=null;state.refreshPending=false;state.devices=[];state.sessions=[];state.activity=[];state.oauthClients=[];state.oauthLoaded=false;state.snapshotError=false;state.lastRefresh=0;
+  state.lastRoute=null;oauthLoad=null;revokingClients.clear();$('#confirm-dialog').close('cancel');
+  setBoardMessage('#oauth-result','');setBoardMessage('#oauth-list-error','');renderOAuthClients();
+  $('#gateway-dot').classList.remove('online');setBoardMessage('#gateway-label','Connecting…');
+ state.file=null;state.enrollment=null;detachSession();
   clearFileListing();
   ['#file-content','#files-list','#session-output','#device-status-output','#enrollment-code','#install-command'].forEach(s=>$(s).replaceChildren());
   $('#file-preview').classList.add('hidden');$('#enroll-dialog').close();render();
@@ -590,7 +705,7 @@ function attachSession(device,kind,id,key){
   $('#terminal-tools').classList.toggle('hidden',kind!=='terminal');$('#terminal-screen').classList.toggle('hidden',kind!=='terminal');$('#session-output').classList.toggle('hidden',kind==='terminal');
   $('#session-stop').textContent=kind==='terminal'?'Close terminal':kind==='job'?'Cancel job':'Cancel transfer';$('#session-stop').disabled=!available(device);
   if(kind==='terminal'){
-    a.term=new Terminal({cols:100,rows:28,cursorBlink:true,fontSize:13,scrollback:3000,theme:{background:'#0b100e',foreground:'#e7eee8',cursor:'#91c3a1',selectionBackground:'#304c3a'},allowProposedApi:false});
+    a.term=new Terminal({cols:100,rows:28,cursorBlink:!matchMedia('(prefers-reduced-motion: reduce)').matches,fontSize:13,scrollback:3000,theme:{background:'#101719',foreground:'#eef3f2',cursor:'#ace7d4',selectionBackground:'#304c3a'},allowProposedApi:false});
     a.term.open($('#terminal-screen'));a.term.onData(data=>queueInput(a,data));a.term.focus();
   }
   readSession(a);
@@ -642,7 +757,7 @@ $('#terminal-resize').addEventListener('click',async()=>{
 $('#session-stop').addEventListener('click',async()=>{
   const a=state.attachment;if(!a)return;
   const verb=a.kind==='terminal'?'Close terminal':`Cancel ${a.kind}`;
-  if(!confirm(`${verb} ${a.id} on ${currentDevice(a.device)?.device_name||a.device}? This ends its running work.`))return;
+  if(!await confirmAction(verb,`This ends ${a.id} on ${currentDevice(a.device)?.device_name||a.device}.`,verb)||state.attachment!==a)return;
   $('#session-stop').disabled=true;
   try{await sessionOperation(a,a.kind==='terminal'?'close':'cancel');a.paused=true;await refresh();if(!a.disposed)$('#session-read-state').textContent='Stop requested. Waiting for device confirmation.';}
   catch(error){sessionError(a,error);if(!a.disposed)$('#session-stop').disabled=false;}
@@ -693,24 +808,74 @@ async function previewFile(file){
 }
 $('#file-close').addEventListener('click',()=>{state.file=null;$('#file-preview').classList.add('hidden');$('#file-content').textContent='';});
 $('#file-next').addEventListener('click',()=>{if(state.file)previewFile(state.file);});
-async function bootstrap(){if(await authStatus()){await refresh();route();connectEvents();}}
-bootstrap();setInterval(()=>{if(!state.streamHealthy||Date.now()-state.lastRefresh>60000)refresh();},15000);
-
+const revokingClients=new Set();
+let oauthLoad=null;
+async function refreshOAuthClients(force=false){
+  if(oauthLoad&&!force)return;
+  const load={epoch:state.authEpoch};oauthLoad=load;
+  const current=()=>oauthLoad===load&&load.epoch===state.authEpoch&&state.authenticated;
+  try{
+    const clients=await jsonFetch('/api/oauth/clients');
+    if(!current())return;
+    if(!Array.isArray(clients))throw new Error('Invalid client list');
+    state.oauthClients=clients;state.oauthLoaded=true;
+    setBoardMessage('#oauth-list-error','');
+  }catch(error){
+    if(!current())return;
+    setBoardMessage('#oauth-list-error',state.oauthLoaded?'Could not refresh OAuth clients. Showing the last confirmed list.':'Could not load OAuth clients. Infra will retry.');
+  }finally{
+    if(current()){oauthLoad=null;renderOAuthClients();}
+  }
+}
 function renderOAuthClients(){
-  const box=$('#oauth-clients');if(!box)return;
-  box.innerHTML=state.oauthClients.length?state.oauthClients.map(c=>`<div class="activity-row"><div class="oauth-client-meta"><strong>${esc(c.client_name||c.client_id)}</strong><div class="muted small">${esc(c.kind.toUpperCase())} · ${esc(c.client_id)}</div></div><div>${c.revoked_at_unix_ms?'<span class="status revoked">Revoked</span>':`<button type="button" class="secondary danger" data-revoke-client="${esc(c.client_id)}">Revoke</button>`}</div></div>`).join(''):'<p class="muted small">No OAuth clients authorized yet.</p>';
+  const empty=state.oauthLoaded?'No OAuth clients authorized yet.':$('#oauth-list-error').textContent?'':'Loading OAuth clients…';
+  updateRows($('#oauth-clients'),state.oauthClients.length?state.oauthClients.map(c=>`<div class="activity-row oauth-client-row" data-row-key="${esc(c.client_id)}"><div class="oauth-client-meta"><strong>${esc(c.client_name||c.client_id)}</strong><div class="muted small">${esc(c.kind.toUpperCase())} · ${esc(c.client_id)}</div></div><div>${c.revoked_at_unix_ms?'<span class="status revoked">Revoked</span>':`<button type="button" class="secondary danger" data-revoke-client="${esc(c.client_id)}" aria-label="Revoke ${esc(c.client_name||c.client_id)}" ${revokingClients.has(c.client_id)?'aria-disabled="true"':''}>${revokingClients.has(c.client_id)?'Revoking…':'Revoke'}</button>`}</div></div>`).join(''):empty?emptyState(empty,'key'):'');
+}
+function confirmAction(title,copy,action){
+  const dialog=$('#confirm-dialog');
+  if(dialog.open)return Promise.resolve(false);
+  setBoardMessage('#confirm-title',title);
+  setBoardMessage('#confirm-copy',copy);
+  setBoardMessage('#confirm-action',action);
+  dialog.returnValue='cancel';
+  return new Promise(resolve=>{
+    dialog.addEventListener('close',()=>resolve(dialog.returnValue==='confirm'),{once:true});
+    dialog.showModal();
+  });
 }
 $('#oauth-clients')?.addEventListener('click',async event=>{
   const btn=event.target.closest('[data-revoke-client]');if(!btn)return;
-  btn.disabled=true;
+  const id=btn.dataset.revokeClient,epoch=state.authEpoch;
+  const client=state.oauthClients.find(c=>c.client_id===id);
+  if(!client||revokingClients.has(id))return;
+  const name=client.client_name||id;
+  if(!await confirmAction('Revoke client access?',`${name} will no longer be able to access Infra through its current authorization.`,'Revoke access')||epoch!==state.authEpoch||revokingClients.has(id)||!state.oauthClients.some(c=>c.client_id===id&&!c.revoked_at_unix_ms))return;
+  const result=$('#oauth-result');
+  result.dataset.tone='';
+  setText(result,`Revoking access for ${name}…`);
+  revokingClients.add(id);
+  btn.setAttribute('aria-disabled','true');setText(btn,'Revoking…');
   try{
-    await jsonFetch('/api/oauth/clients/revoke',{method:'POST',body:JSON.stringify({client_id:btn.dataset.revokeClient})});
-    await refresh();
-  }catch(err){btn.disabled=false;}
+    await jsonFetch('/api/oauth/clients/revoke',{method:'POST',body:JSON.stringify({client_id:id})});
+    if(epoch!==state.authEpoch)return;
+    state.oauthClients=state.oauthClients.map(c=>c.client_id===id?{...c,revoked_at_unix_ms:Date.now()}:c);
+    setText(result,`Access revoked for ${name}.`);
+    if(document.activeElement===btn)result.focus({preventScroll:true});
+    renderOAuthClients();refreshOAuthClients(true);
+  }catch(error){
+    if(epoch!==state.authEpoch)return;
+    result.dataset.tone='error';setText(result,`Could not revoke access for ${name}. ${error.message}`);
+  }finally{
+    if(epoch===state.authEpoch){
+      revokingClients.delete(id);
+      btn.removeAttribute('aria-disabled');setText(btn,'Revoke');
+      renderOAuthClients();
+    }
+  }
 });
 $('#device-delete')?.addEventListener('click',async()=>{
-  const d=currentDevice();if(!d)return;
-  if(!confirm(`Delete "${d.device_name}"? If online, it will uninstall and disconnect.`))return;
+  const d=currentDevice(),epoch=state.authEpoch;if(!d)return;
+  if(!await confirmAction('Delete device?',`${d.device_name} will be removed. If online, its agent will uninstall and disconnect.`,'Delete device')||epoch!==state.authEpoch||!$('#device-detail').classList.contains('active')||currentDevice()?.device_id!==d.device_id)return;
   const btn=$('#device-delete');btn.disabled=true;
   try{
     await jsonFetch('/api/devices/'+encodeURIComponent(d.device_id)+'/delete',{method:'POST'});
@@ -718,3 +883,5 @@ $('#device-delete')?.addEventListener('click',async()=>{
   }catch(err){$('#device-error').textContent=err.message;}
   finally{btn.disabled=false;}
 });
+async function bootstrap(){if(await authStatus()){await refresh();route();connectEvents();}}
+bootstrap();setInterval(()=>{if(!state.streamHealthy||Date.now()-state.lastRefresh>60000)refresh();},15000);

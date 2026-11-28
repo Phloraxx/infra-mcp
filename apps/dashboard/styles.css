@@ -710,8 +710,18 @@ main{padding-top:38px}
 .first-device{text-align:left;padding:12px 0 20px}
 .first-device>.ui-icon{height:40px;width:40px;color:var(--accent);margin-bottom:16px}
 .first-device h3{font-size:20px}.first-device p{max-width:42ch;line-height:1.7;margin:10px 0 20px}
-.signin-showcase{background:#151a20 url('/assets/workspace.png') center bottom/100% auto no-repeat;justify-content:flex-start}
-.signin-showcase:after,.signin-showcase:before{display:none}
+.signin-showcase{background:#151a20;justify-content:flex-start}
+.signin-showcase:after{display:none}
+.signin-showcase:before{
+  inset:auto 0 0;
+  width:100%;
+  height:auto;
+  aspect-ratio:3/2;
+  border:0;
+  border-radius:0;
+  background:url('/assets/workspace.png') center bottom/contain no-repeat;
+  mask-image:linear-gradient(to bottom,transparent,#000 38%);
+}
 .signin-showcase-message{margin:90px 0 auto}
 .signin-showcase h1{font-size:clamp(46px,5vw,72px);line-height:1.1;margin:0 0 20px}
 .signin-showcase-message p{font-size:16px;color:#c1c9d3}
@@ -737,3 +747,384 @@ dialog{overscroll-behavior:contain}
 .signin-showcase h1{letter-spacing:-.035em}
 .overview-devices-panel .device-meta,.overview-sessions-panel .session-meta,.attention-row .session-meta{font-size:12px;color:var(--muted)}
 @media(max-width:650px){.sidebar .nav>span:not(.nav-icon){font-size:11px}.sidebar .nav{font-size:11px!important}}
+
+/* Authenticated workspace and its dialogs. */
+#app-shell, #enroll-dialog, #confirm-dialog {
+  --bg: #f6f7fa;
+  --sidebar: #ffffff;
+  --surface: #ffffff;
+  --surface-soft: #edf1f8;
+  --ink: #171d2d;
+  --muted: #526078;
+  --subtle: #526078;
+  --line: #dde3ec;
+  --line-strong: #c5d0e0;
+  --accent: #2647cc;
+  --accent-tint: #edf1ff;
+  --good: #246849;
+  --warning: #875016;
+  --danger: #a12630;
+  --radius: 12px;
+  color: var(--ink);
+}
+#app-shell { background: var(--bg); grid-template-columns: 208px minmax(0, 1fr); }
+:is(#app-shell, #enroll-dialog, #confirm-dialog) { color-scheme: light; font-family: system-ui, sans-serif; }
+#app-shell .sidebar {
+  background: var(--sidebar); border-color: var(--line);
+  height: 100dvh; padding: 26px 14px 20px;
+}
+#app-shell .brand { margin: 0 0 38px; padding: 0 9px; letter-spacing: -.05em; }
+#app-shell .brand-mark { width: 32px; height: 32px; padding: 4px; background: #111c35; border-radius: 8px; }
+#app-shell :is(.brand-wordmark, #view-title, .session-title, .device-hero-copy h2, .device-metric strong, .device-metric code, .capability-card strong, .session-workspace-head h2) { color: var(--ink); }
+#app-shell :is(.subsection-head, .terminal-toolbar-label, .auth-chip, .device-table-head) { color: var(--muted); }
+#app-shell .session-kind-icon { background: var(--surface-soft); color: var(--accent); border-color: var(--line); }
+#enroll-dialog .code-box { background: var(--surface-soft); border-color: var(--line); }
+#app-shell .sidebar nav { gap: 4px; }
+#app-shell .nav {
+  position: relative; border: 1px solid transparent; border-radius: 7px; min-height: 44px;
+  padding: 8px 11px; color: var(--muted);
+  transition: background-color .16s, color .16s, border-color .16s;
+}
+#app-shell .nav:hover { background: var(--surface-soft); color: var(--ink); }
+#app-shell .nav.active { color: var(--ink); background: #edf1ff; border-color: #dce4ff; }
+#app-shell .nav.active .nav-icon { color: var(--accent); }
+#app-shell .nav.active::before {
+  content: ""; position: absolute; inset: 10px auto 10px -1px;
+  width: 2px; border-radius: 2px; background: var(--accent);
+}
+#app-shell .nav-divider { background: var(--line); margin: 17px 8px; }
+#app-shell .sidebar-foot { padding: 16px 9px 0; border-color: var(--line); }
+#app-shell .sidebar-foot strong { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+#app-shell .sidebar-foot .dot.online { background: var(--good); box-shadow: none; }
+#app-shell main { max-width: 1440px; padding: 30px clamp(22px, 3vw, 32px) 56px; }
+#app-shell .topbar {
+  align-items: flex-end; gap: 16px; margin: 0 0 26px; padding-bottom: 22px;
+  border-bottom: 1px solid var(--line);
+}
+#app-shell .page-kicker {
+  display: block !important; color: var(--subtle); margin-bottom: 8px;
+  font: 600 11px/1.4 ui-monospace, monospace; letter-spacing: .09em;
+}
+#app-shell .title-block h1 { font-size: clamp(30px, 3.45vw, 46px); font-weight: 800; letter-spacing: -.06em; }
+#app-shell .title-block p { color: var(--muted); margin-top: 6px; font-size: 13px; }
+#app-shell .skip-link {
+  position: fixed; z-index: 50; top: 8px; left: 8px; transform: translateY(calc(-100% - 12px));
+  background: var(--accent); color: #fff; padding: 10px 14px; border-radius: 6px;
+}
+#app-shell .skip-link:focus { transform: none; }
+
+:is(#app-shell, #enroll-dialog, #confirm-dialog) :is(button, input, select, summary, a):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 3px;
+}
+:is(#app-shell, #enroll-dialog, #confirm-dialog) :is(.primary, .secondary, .ghost-button, .icon-button, .text-button) {
+  border-radius: 7px; min-height: 40px;
+}
+#app-shell #add-device, :is(#app-shell, #enroll-dialog, #confirm-dialog) .primary {
+  background: var(--accent); color: #ffffff; border: 1px solid transparent;
+  font-size: 13px; font-weight: 650; min-height: 42px;
+}
+#app-shell #add-device:hover, :is(#app-shell, #enroll-dialog, #confirm-dialog) .primary:hover { background: #1936ab; }
+:is(#app-shell, #enroll-dialog, #confirm-dialog) .secondary { background: var(--surface); border-color: var(--line-strong); color: var(--ink); }
+:is(#app-shell, #enroll-dialog, #confirm-dialog) .secondary:hover { background: var(--surface-soft); }
+:is(#app-shell, #enroll-dialog, #confirm-dialog) .danger { color: var(--danger); border-color: #dfbfc4; }
+:is(#app-shell, #enroll-dialog, #confirm-dialog) .danger:hover { background: #fff1f1; }
+:is(#app-shell, #enroll-dialog, #confirm-dialog) .text-button { color: var(--accent); }
+:is(#app-shell, #enroll-dialog, #confirm-dialog) :is(input, select) {
+  color: var(--ink); background: var(--bg); border: 1px solid var(--line-strong);
+}
+:is(#app-shell, #enroll-dialog, #confirm-dialog) :is(input, select):focus { border-color: var(--accent); box-shadow: none; }
+:is(#app-shell, #enroll-dialog, #confirm-dialog) label,
+:is(#app-shell, #enroll-dialog, #confirm-dialog) input::placeholder { color: var(--muted); }
+#app-shell .error:not(:empty), #enroll-dialog .error:not(:empty) {
+  color: var(--danger); background: #fff1f1; border: 1px solid #dfbfc4;
+  border-radius: 7px; padding: 10px 12px; margin-block: 10px;
+}
+#app-shell .fleet-summary {
+  margin-bottom: 24px;
+}
+#app-shell .fleet-header {
+  display: grid; grid-template-columns: minmax(226px, .9fr) minmax(0, 1.1fr);
+  align-items: center; min-height: 224px; border-radius: 15px;
+  overflow: hidden; background: #111c35; color: #f6f8ff;
+}
+#app-shell .fleet-copy { padding: 26px 28px; min-width: 0; }
+#app-shell .fleet-gateway {
+  display: flex; align-items: center; gap: 8px; color: #b6c3e0;
+  font: 600 10px/1.4 ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase;
+}
+#app-shell .fleet-gateway::before {
+  content: ""; width: 7px; height: 7px; border-radius: 50%; background: #e8a66e; flex: none;
+}
+#app-shell .fleet-gateway.is-online::before { background: #7fdda6; }
+#app-shell .fleet-header h2 {
+  font-size: clamp(28px, 3.4vw, 44px); line-height: 1.1; letter-spacing: -.055em; margin-top: 10px;
+}
+#app-shell .fleet-header p { color: #b6c3e0; margin-top: 8px; overflow-wrap: anywhere; }
+#app-shell .fleet-next:not(:empty) { margin-top: 13px; }
+#app-shell .fleet-next button { background: #243453; border-color: #5874a3; color: #eef3ff; white-space: normal; }
+#app-shell .fleet-next button:hover, #app-shell .fleet-node:hover { background: #324972; }
+#app-shell .fleet-header button:focus-visible { outline-color: #a8bff2; }
+#app-shell .fleet-topology {
+  min-height: 100%; display: grid; place-items: center; padding: 17px 24px 17px 8px;
+  background: radial-gradient(circle at 50% 50%, #2f4b9540, transparent 75%), radial-gradient(circle, #849ee037 1px, transparent 1px) 0 0 / 15px 15px;
+}
+#app-shell .fleet-network {
+  display: grid; grid-template-columns: 45px 36px minmax(0, 1fr); align-items: center;
+  width: min(100%, 412px);
+}
+#app-shell .fleet-origin {
+  display: grid; place-items: center; background: #263c73; border: 1px solid #7896e7;
+  border-radius: 12px; height: 45px; box-shadow: 0 0 0 5px #6288f01c;
+}
+#app-shell .fleet-trunk, #app-shell .fleet-branch::before { height: 1px; background: #7088bd; }
+#app-shell .fleet-nodes { display: grid; gap: 7px; position: relative; min-width: 0; }
+#app-shell .fleet-nodes:has(.fleet-branch)::before {
+  content: ""; position: absolute; inset: 18px auto 18px 0; width: 1px; background: #7088bd;
+}
+#app-shell .fleet-branch { display: flex; min-width: 0; align-items: center; }
+#app-shell .fleet-branch::before { content: ""; width: 16px; flex: none; }
+#app-shell .fleet-branch.offline::before { background: repeating-linear-gradient(90deg,#e2a66b 0 4px,transparent 4px 7px); }
+#app-shell .fleet-node {
+  display: flex; align-items: center; width: 100%; min-width: 0; position: relative;
+  background: #1d2b49; border: 1px solid #405580; color: #e5edff; border-radius: 7px;
+}
+#app-shell .fleet-node button {
+  display: flex; text-align: left; align-items: center; gap: 8px; min-width: 0; width: 100%;
+  min-height: 36px; padding: 4px 90px 4px 8px; border: 0; color: inherit; background: transparent; font-size: 12px;
+}
+#app-shell .fleet-node button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#app-shell .fleet-node svg { width: 15px; height: 15px; flex: none; color: #a8bff2; }
+#app-shell .fleet-node-state { position: absolute; right: 8px; color: #a7e3be; font-size: 11px; pointer-events: none; }
+#app-shell .fleet-branch.offline .fleet-node { border-color: #a77954; }
+#app-shell .fleet-branch.offline .fleet-node-state { color: #ffd1a0; }
+#app-shell .fleet-empty { color: #b6c3e0; padding-inline: 12px; font-size: 13px; }
+#app-shell .summary-grid {
+  background: var(--surface); padding: 0; border: 1px solid var(--line);
+  border-radius: var(--radius); margin: 16px 0 0; overflow: visible;
+}
+#app-shell .summary-grid:empty { display: none; }
+#app-shell .summary-card {
+  display: flex; flex-direction: column; justify-content: space-between;
+  padding: 15px 20px; border: 0; border-inline-start: 1px solid var(--line);
+}
+#app-shell .summary-card.offline strong { color: var(--warning); }
+#app-shell .summary-card:first-child { border: 0; }
+#app-shell .summary-card .metric-top { color: var(--muted); flex-wrap: nowrap; gap: 6px; }
+#app-shell .summary-card .metric-top span { color: inherit; font-size: 12px; }
+#app-shell .summary-card .metric-icon { color: var(--subtle); }
+#app-shell .summary-card.online .metric-icon { color: var(--good); }
+#app-shell .summary-card.offline .metric-icon { color: var(--warning); }
+#app-shell .summary-card strong { font-size: 34px; margin-top: 8px; color: var(--ink); }
+#app-shell .overview-activity-panel .activity-row { padding: 10px 0; border-top: 1px solid var(--line); }
+#app-shell .overview-stack {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px; align-items: start;
+  grid-template-areas: "devices activity" "work activity";
+}
+#app-shell .overview-devices-panel { grid-area: devices; }
+#app-shell .overview-activity-panel { grid-area: activity; }
+#app-shell .overview-sessions-panel { grid-area: work; }
+#app-shell :is(.overview-stack .panel, #devices > .panel, #sessions > .panel, #activity > .panel, .settings-card, #device-summary, .device-pane, .session-workspace) {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: none;
+}
+#app-shell :is(.overview-stack .panel, #devices > .panel, #sessions > .panel, #activity > .panel, .settings-card, #device-summary, .device-pane) { padding: 20px; }
+#app-shell .section-head { margin-bottom: 14px; }
+#app-shell .section-head h2 { font-size: 17px; color: var(--ink); }
+#app-shell .section-head p, #app-shell .overview-stack .section-head p { color: var(--muted); font-size: 12px; }
+#app-shell .overview-stack .text-button { color: var(--accent); font-size: 12px; }
+#app-shell .overview-stack .session-row { grid-template-columns: 34px minmax(0, 1fr) auto; padding-block: 13px; }
+#app-shell .overview-stack .session-meta { white-space: normal; }
+#app-shell .overview-stack .device-row { min-height: 64px; padding-block: 10px; }
+#app-shell :is(.device-row, .session-row, .activity-row, .device-table-head, .file-row, .file-table-head) { border-color: var(--line); }
+#app-shell :is(.device-row, .session-row, .file-row):hover { background: #f4f7fd; }
+#app-shell :is(.device-avatar, .session-kind-icon, .device-hero-avatar) {
+  background: #edf1f8; color: #465875; border-color: #dce4f1; border-radius: 7px;
+}
+#app-shell :is(.device-avatar, .device-hero-avatar).online { background: #edf1ff; color: var(--accent); border-color: #dce4ff; }
+#app-shell .device-link { color: var(--ink); }
+#app-shell .device-link:hover { color: var(--accent); }
+#app-shell :is(.device-meta, .session-meta, .device-table-head, .file-table-head, .work-count) { color: var(--muted); }
+#app-shell .pill { background: #edf1f8; color: #465875; }
+#app-shell .status { color: var(--muted); text-transform: capitalize; font-size: 12px; }
+#app-shell .status.online { color: var(--good); }
+#app-shell .status.reconnecting { color: var(--warning); }
+#app-shell .status.revoked { color: var(--danger); }
+#app-shell .attention-panel {
+  margin: 16px 0 0; padding: 13px 16px;
+  background: #fff8ef; border: 1px solid #eed6ba; border-radius: var(--radius);
+}
+#app-shell .attention-panel h2 { color: var(--warning); }
+#app-shell .attention-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center; gap: 12px; padding-top: 5px;
+}
+#app-shell .attention-row .secondary { margin: 0; }
+#app-shell .attention-row .session-title { color: var(--ink); }
+#app-shell .empty { background: #f6f7fa; color: var(--muted); border-color: var(--line-strong); }
+#app-shell .empty .ui-icon { color: var(--subtle); }
+#app-shell .session-state { justify-self: end; }
+#app-shell :is(.session-state.running, .session-state.in_progress, .session-state.ready) { color: var(--good); }
+#app-shell :is(.session-state.failed, .session-state.error) { color: var(--danger); }
+#app-shell .device-hero-copy p, #app-shell .device-metric span { color: var(--muted); }
+#app-shell #device-summary { margin-block: 0 14px; }
+#app-shell .back { margin: 0 0 10px; }
+#app-shell .device-tabs { gap: 3px; margin-bottom: 14px; }
+:is(#app-shell, #enroll-dialog) .tab {
+  color: var(--muted); min-height: 40px; transition: color .16s, background-color .16s;
+}
+:is(#app-shell, #enroll-dialog) .tab:hover { color: var(--ink); background: var(--surface-soft); }
+:is(#app-shell, #enroll-dialog) .tab.active { color: var(--accent); background: var(--accent-tint); }
+#app-shell .connection-health { background: #edf1f8; border-color: #c5d0e0; }
+#app-shell .connection-health.verified { background: #e9f5ed; border-color: #a9c9b8; }
+#app-shell .capability-grid { gap: 0; border-top: 1px solid var(--line); }
+#app-shell .capability-card {
+  grid-template-columns: 32px minmax(0, 1fr); align-items: center; column-gap: 10px;
+  padding: 12px 8px; background: transparent; border: 0;
+  border-bottom: 1px solid var(--line); border-radius: 0;
+}
+#app-shell .capability-card .cap-icon { grid-row: span 2; margin: 0; background: #edf1f8; color: var(--muted); }
+#app-shell .capability-card.available .cap-icon { background: var(--accent-tint); color: var(--accent); }
+#app-shell .capability-card.available::after { display: none; }
+#app-shell .capability-card p { color: var(--muted); }
+#app-shell .settings-layout { gap: 14px; }
+#app-shell .settings-card { gap: 20px; }
+#app-shell .settings-card .eyebrow { display: none; }
+#app-shell .oauth-client-row { align-items: center; justify-content: space-between; min-width: 0; }
+#app-shell .oauth-client-meta { min-width: 0; overflow-wrap: anywhere; }
+#app-shell .oauth-client-row:last-child { border-bottom: 0; }
+#app-shell #oauth-result:not(:empty) { color: var(--good); padding: 8px 0; }
+#app-shell #oauth-result[data-tone="error"] { color: var(--danger); }
+#app-shell .filters { flex-wrap: wrap; }
+#app-shell .filters select { min-width: 0; }
+#app-shell .settings-action { flex-wrap: wrap; }
+#app-shell :is(.session-workspace, .terminal-toolbar, .rename-form, .file-row, .file-table-head) { border-color: var(--line); }
+#app-shell :is(.terminal-toolbar, .rename-form) { background: #f1f4fa; }
+#app-shell :is(#terminal-screen, #session-output, .file-preview pre, .status-output) { background: #101719; }
+#app-shell .file-row .device-link, #app-shell .file-preview h2, #app-shell #session-meta { overflow-wrap: anywhere; }
+
+:is(#enroll-dialog, #confirm-dialog) {
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 14px;
+  box-shadow: 0 24px 80px #111c3533; padding: 0; overscroll-behavior: contain;
+}
+:is(#enroll-dialog, #confirm-dialog)::backdrop { background: #111c3566; backdrop-filter: none; }
+:is(#enroll-dialog, #confirm-dialog) .dialog-card { background: none; padding: clamp(16px, 4vw, 26px); }
+:is(#enroll-dialog, #confirm-dialog) .dialog-head { margin-bottom: 21px; }
+:is(#enroll-dialog, #confirm-dialog) .dialog-head h2 { color: var(--ink); }
+:is(#enroll-dialog, #confirm-dialog) .dialog-head p { color: var(--muted); font-size: 13px; }
+#confirm-dialog { width: min(460px, calc(100% - 28px)); }
+#confirm-dialog .dialog-actions { justify-content: flex-end; }
+#enroll-dialog .dialog-head .icon-button { flex: 0 0 44px; min-height: 44px; }
+#enroll-dialog :is(.quick-install, .pair-approval) {
+  background: #f1f4fa; border: 1px solid var(--line); border-radius: 10px;
+  padding: 15px; margin: 0 0 10px;
+}
+#enroll-dialog :is(.quick-install, .pair-approval) h3 { display: flex; align-items: center; gap: 9px; }
+#enroll-dialog .step-number {
+  display: inline-grid; place-items: center; width: 23px; height: 23px; flex: none; border-radius: 5px;
+  background: var(--accent-tint); color: var(--accent); font: 650 12px/1 ui-monospace, monospace;
+}
+#enroll-dialog .platform-tabs { margin-block: 0; border-color: var(--line); padding-bottom: 0; }
+#enroll-dialog .command-wrap pre { margin-block: 0; background: var(--bg); border: 1px solid var(--line); color: var(--ink); }
+#enroll-dialog .quick-command { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
+#enroll-dialog .quick-command pre { padding: 10px 12px; min-height: 40px; }
+#enroll-dialog #copy-quick-install { margin-top: 0; }
+#enroll-dialog .pending-pair { background: var(--surface); border-color: var(--line-strong); }
+#enroll-dialog .pending-code strong { color: var(--accent); }
+#enroll-dialog .pending-pair-head strong { overflow-wrap: anywhere; }
+#enroll-dialog .legacy-enrollment summary { color: var(--accent); }
+#enroll-dialog .icon-button:hover, #enroll-dialog .ghost-button:hover { background: var(--surface-soft); }
+#enroll-dialog #pair-result:empty { display: none; }
+#enroll-dialog #pair-result:not(:empty) { margin: 8px 0; min-height: 0; font-size: 13px; }
+#enroll-dialog #pair-result.pair-verified { background: var(--accent-tint); border-color: #a9c9b8; }
+
+@media (max-width: 1050px) {
+  #app-shell .overview-stack { grid-template-columns: 1fr; grid-template-areas: "devices" "activity" "work"; }
+  #app-shell .device-table-head, #app-shell #all-devices .device-row {
+    grid-template-columns: minmax(120px, 1.3fr) minmax(95px, 1fr) 77px;
+  }
+  #app-shell .device-table-head span:nth-child(3), #app-shell #all-devices .work-count { display: none; }
+}
+@media (min-width: 701px) and (max-width: 900px) {
+  #app-shell { grid-template-columns: 68px minmax(0, 1fr); }
+  #app-shell .sidebar { padding-inline: 8px; }
+  #app-shell .brand { padding: 0; }
+  #app-shell .nav { padding-inline: 4px; }
+  #app-shell .sidebar-foot { padding-inline: 0; flex-direction: column; text-align: center; }
+  #app-shell .sidebar-foot div { display: block; }
+  #app-shell .sidebar-foot strong { font-size: 10px; }
+}
+@media (max-width: 700px) {
+  #app-shell { display: block; }
+  #app-shell.hidden { display: none; }
+  #app-shell .sidebar {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-areas: "brand brand gateway gateway gateway" "primary primary primary primary settings";
+    height: auto; padding: 8px 12px; gap: 6px; border: 0; border-bottom: 1px solid var(--line);
+  }
+  #app-shell .brand { grid-area: brand; margin: 0; padding: 0 4px; }
+  #app-shell .brand-mark { width: 26px; height: 26px; }
+  #app-shell .brand .brand-wordmark { display: inline !important; }
+  #app-shell .sidebar-foot {
+    display: flex !important; grid-area: gateway; justify-self: end; align-self: center;
+    padding: 0; margin: 0; border: 0;
+  }
+  #app-shell .sidebar-foot div { display: block; }
+  #app-shell .sidebar-foot strong { font-size: 11px; }
+  #app-shell .sidebar .primary-nav { grid-area: primary; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #app-shell .sidebar > nav:not(.primary-nav) { grid-area: settings; display: block; width: 100%; }
+  #app-shell .nav-divider { display: none; }
+  #app-shell .sidebar .nav {
+    width: 100%; min-width: 0; min-height: 48px; padding: 4px 0;
+    flex-direction: column; gap: 4px; justify-content: center;
+  }
+  #app-shell .sidebar .nav > span:not(.nav-icon) { display: block !important; font-size: 11px; }
+  #app-shell .nav.active::before { inset: auto 14px -1px; height: 2px; width: auto; }
+  #app-shell main { padding: 20px 14px 48px; }
+  #app-shell .topbar { align-items: flex-start; margin-bottom: 16px; padding-bottom: 16px; gap: 10px; }
+  #app-shell .topbar-actions { align-self: flex-start; padding-top: 12px; }
+  #app-shell #add-device { padding: 7px 9px; gap: 4px; min-height: 44px; font-size: 12px; }
+  #app-shell #add-device .ui-icon { width: 14px; height: 14px; }
+  #app-shell .fleet-header { grid-template-columns: 1fr; min-height: 0; }
+  #app-shell .fleet-copy { padding: 18px 17px 4px; }
+  #app-shell .fleet-topology { padding: 13px 15px 16px; }
+  #app-shell .fleet-network { grid-template-columns: 35px 24px minmax(0, 1fr); }
+  #app-shell .fleet-origin { height: 35px; }
+  #app-shell .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #app-shell .summary-card { padding: 12px 14px !important; }
+  #app-shell .summary-card:nth-child(3) { border-inline-start: 0; }
+  #app-shell .summary-card:nth-child(n+3) { border-top: 1px solid var(--line); }
+  #app-shell .summary-card strong { font-size: 28px; }
+  #app-shell :is(.overview-stack .panel, #devices > .panel, #sessions > .panel, #activity > .panel, .settings-card, #device-summary, .device-pane) { padding: 14px; }
+  #app-shell .device-table-head { display: none; }
+  #app-shell #all-devices .device-row { grid-template-columns: minmax(0, 1fr) auto; padding-inline: 0; }
+  #app-shell #all-devices .device-row .caps { display: none; }
+  #app-shell :is(#devices, #sessions) .section-head { flex-wrap: wrap; }
+  #app-shell .device-search-label { width: 100%; }
+  #app-shell .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  #app-shell .settings-card { grid-template-columns: 1fr; gap: 12px; }
+  #app-shell .attention-row { grid-template-columns: 1fr; gap: 6px; justify-items: start; }
+  #app-shell .capability-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #app-shell .device-tabs .tab { min-height: 44px; }
+  #app-shell .file-table-head, #app-shell .file-row { grid-template-columns: minmax(0, 1fr) 55px 70px; gap: 6px; }
+  #app-shell :is(button, input, select, summary):focus-visible { scroll-margin-top: 104px; }
+}
+@media (max-width: 360px) {
+  #app-shell .sidebar .nav > span:not(.nav-icon) { font-size: 10px; }
+  #app-shell .session-row, #app-shell .overview-stack .session-row { grid-template-columns: 28px minmax(0, 1fr) auto; gap: 7px; }
+  #app-shell .session-kind-icon { width: 28px; height: 28px; }
+  #app-shell .session-state { font-size: 11px; }
+}
+@media (max-width: 480px) {
+  #enroll-dialog .quick-command { grid-template-columns: 1fr; justify-items: start; }
+  #enroll-dialog .quick-command pre { width: 100%; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #app-shell .view.view-enter, #app-shell .device-pane.pane-enter { animation: infra-view-in 190ms ease-out both; }
+  :is(#enroll-dialog, #confirm-dialog)[open] { animation: infra-dialog-in 220ms cubic-bezier(.2,.75,.25,1) both; }
+  :is(#enroll-dialog, #confirm-dialog)[open]::backdrop { animation: infra-fade-in 160ms ease-out both; }
+  #enroll-dialog .pending-pair, #enroll-dialog #pair-result.pair-verified { animation: infra-view-in 180ms ease-out both; }
+}
+@keyframes infra-view-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+@keyframes infra-dialog-in { from { opacity: 0; transform: translateY(8px) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes infra-fade-in { from { opacity: 0; } to { opacity: 1; } }
