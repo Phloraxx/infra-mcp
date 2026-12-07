@@ -1340,7 +1340,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let app = build_app(state.clone());
     let listener = tokio::net::TcpListener::bind(bind).await?;
-    info!(%bind, gateway_epoch=%state.gateway_epoch, "Infra v1 gateway listening");
+    info!(%bind, gateway_epoch=%state.gateway_epoch, "Infra gateway listening");
     axum::serve(listener, app).await?;
     Ok(())
 }

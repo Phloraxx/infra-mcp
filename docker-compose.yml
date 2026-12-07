@@ -1,8 +1,8 @@
 services:
   infra-gateway:
     build: .
-    image: infra-v2-gateway:local
-    container_name: infra-v2-gateway
+    image: infra-gateway:local
+    container_name: infra-gateway
     restart: unless-stopped
     ports:
       - "127.0.0.1:${INFRA_PORT:-8080}:8080"
@@ -12,6 +12,6 @@ services:
       - .env
     environment:
       INFRA_GATEWAY_BIND: "0.0.0.0:8080"
-      INFRA_DB_PATH: "/data/infra-v2.db"
+      INFRA_DB_PATH: "/data/infra.db"
       INFRA_DASHBOARD_AUTH_FILE: "/data/owner-auth.json"
       RUST_LOG: "info"

@@ -83,6 +83,23 @@ pub fn verify_manifest(
     Ok(manifest)
 }
 
+pub fn parse_sha256_checksum_file(content: &str, expected_asset: &str) -> Result<String> {
+    let mut parts = content.split_whitespace();
+    let digest = parts
+        .next()
+        .ok_or_else(|| anyhow!("checksum file for {expected_asset} is empty"))?;
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("checksum format is invalid for {expected_asset}");
+    }
+    if let Some(asset_name) = parts.next() {
+        let normalized = asset_name.strip_prefix('*').unwrap_or(asset_name);
+        if normalized != expected_asset {
+            bail!("checksum references {normalized}, refusing {expected_asset}");
+        }
+    }
+    Ok(digest.to_ascii_lowercase())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,5 +157,34 @@ mod tests {
         assert!(verify_manifest(b"{}", &sig, &pubkey).is_err());
         assert!(verify_manifest(json, &sig, &STANDARD.encode([9u8; 32])).is_err());
         assert!(verify_manifest(json, "invalid", &pubkey).is_err());
+    }
+    #[test]
+    fn sha256_checksum_parser_validates_digest_and_asset_name() {
+        let digest = "a".repeat(64);
+        assert_eq!(
+            parse_sha256_checksum_file(
+                &format!("{digest}  infra-linux-aarch64\n"),
+                "infra-linux-aarch64"
+            )
+            .unwrap(),
+            digest
+        );
+        assert_eq!(
+            parse_sha256_checksum_file(
+                &format!("{}  *infra-linux-aarch64", digest.to_uppercase()),
+                "infra-linux-aarch64"
+            )
+            .unwrap(),
+            digest
+        );
+        assert!(parse_sha256_checksum_file("", "infra-linux-aarch64").is_err());
+        assert!(
+            parse_sha256_checksum_file("not-hex  infra-linux-aarch64", "infra-linux-aarch64")
+                .is_err()
+        );
+        assert!(
+            parse_sha256_checksum_file(&format!("{digest}  other-asset"), "infra-linux-aarch64")
+                .is_err()
+        );
     }
 }

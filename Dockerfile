@@ -15,7 +15,7 @@ COPY --from=builder /src/target/release/infra-gateway /usr/local/bin/infra-gatew
 USER infra
 WORKDIR /data
 ENV INFRA_GATEWAY_BIND=0.0.0.0:8080
-ENV INFRA_DB_PATH=/data/infra-v2.db
+ENV INFRA_DB_PATH=/data/infra.db
 ENV INFRA_DASHBOARD_AUTH_FILE=/data/owner-auth.json
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \

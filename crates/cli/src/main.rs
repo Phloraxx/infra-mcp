@@ -458,7 +458,7 @@ async fn update_command(
     mut args: Vec<String>,
     guard: lifecycle_lock::LifecycleLocks,
 ) -> anyhow::Result<ExitCode> {
-    let repo = take_option(&mut args, "--repo").unwrap_or_else(|| "Phloraxx/infra-v2".into());
+    let repo = take_option(&mut args, "--repo").unwrap_or_else(|| "Phloraxx/infra-mcp".into());
     let version = take_option(&mut args, "--version").unwrap_or_else(|| "latest".into());
     let base_url = take_option(&mut args, "--base-url");
     let explicitly_trusted = take_option(&mut args, "--trusted-update-key")
@@ -472,11 +472,7 @@ async fn update_command(
             "this Infra binary has a pinned update key; a different key cannot override it"
         ));
     }
-    let public_key = pinned.map(str::to_owned)
-        .or(explicitly_trusted)
-        .ok_or_else(|| anyhow!(
-            "updates require an Ed25519 release trust key (set --trusted-update-key or compile with INFRA_RELEASE_PUBLIC_KEY_B64); refusing unsigned update"
-        ))?;
+    let public_key = pinned.map(str::to_owned).or(explicitly_trusted);
     ensure_no_args(&args)?;
 
     let config =
@@ -505,45 +501,81 @@ async fn update_command(
 
     let (asset, extension) = release_asset_descriptor()?;
     let using_default_release_url = base_url.is_none();
-    let base = base_url.unwrap_or_else(|| {
-        if version == "latest" {
-            format!("https://github.com/{repo}/releases/latest/download")
-        } else {
-            format!("https://github.com/{repo}/releases/download/{version}")
-        }
-    });
     let client = reqwest::Client::builder()
+        .user_agent(concat!("infra-cli/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(90))
         .build()?;
 
-    // Signature is checked before any staged executable is written.
-    let manifest_response = client
-        .get(format!("{base}/infra-release.json"))
-        .send()
-        .await?;
-    if manifest_response.status() == reqwest::StatusCode::NOT_FOUND
-        && version == "latest"
-        && using_default_release_url
-    {
-        return Err(anyhow!(
-            "No stable Infra release is published. GitHub /releases/latest excludes prereleases; this is not an update or network repair failure. Use --version <compatible-tag> only for a tested signed prerelease that supports native activation and is not older than this CLI; no update was applied."
-        ));
-    }
-    let manifest_bytes = manifest_response.error_for_status()?.bytes().await?;
-    let manifest_signature = client
-        .get(format!("{base}/infra-release.json.sig"))
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
-    let manifest =
-        release_verify::verify_manifest(&manifest_bytes, &manifest_signature, &public_key)?;
-    let release_version = release_verify::authorize_update_version(
-        &manifest.version,
-        env!("CARGO_PKG_VERSION"),
-        &version,
-    )?;
+    let (base, release_version, expected_digests) = if let Some(public_key) = public_key {
+        let base = base_url.unwrap_or_else(|| {
+            if version == "latest" {
+                format!("https://github.com/{repo}/releases/latest/download")
+            } else {
+                format!("https://github.com/{repo}/releases/download/{version}")
+            }
+        });
+        // Signature is checked before any staged executable is written.
+        let manifest_response = client
+            .get(format!("{base}/infra-release.json"))
+            .send()
+            .await?;
+        if manifest_response.status() == reqwest::StatusCode::NOT_FOUND
+            && version == "latest"
+            && using_default_release_url
+        {
+            return Err(anyhow!(
+                "No stable Infra release is published. GitHub /releases/latest excludes prereleases; this is not an update or network repair failure. Use --version <compatible-tag> only for a tested signed prerelease that supports native activation and is not older than this CLI; no update was applied."
+            ));
+        }
+        let manifest_bytes = manifest_response.error_for_status()?.bytes().await?;
+        let manifest_signature = client
+            .get(format!("{base}/infra-release.json.sig"))
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        let manifest =
+            release_verify::verify_manifest(&manifest_bytes, &manifest_signature, &public_key)?;
+        let release_version = release_verify::authorize_update_version(
+            &manifest.version,
+            env!("CARGO_PKG_VERSION"),
+            &version,
+        )?;
+        (base, release_version, Some(manifest.assets))
+    } else {
+        let resolved_tag = if version == "latest" {
+            if !using_default_release_url {
+                return Err(anyhow!(
+                    "unsigned --base-url updates require an explicit --version tag"
+                ));
+            }
+            let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
+            let response = client.get(&api_url).send().await?;
+            if response.status() == reqwest::StatusCode::NOT_FOUND {
+                return Err(anyhow!(
+                    "No stable Infra release is published on {repo}. Use --version <tag> for a specific release tag."
+                ));
+            }
+            let payload: serde_json::Value = response.error_for_status()?.json().await?;
+            payload
+                .get("tag_name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("GitHub latest release response is missing tag_name"))?
+                .to_owned()
+        } else {
+            version.clone()
+        };
+        let release_version = release_verify::authorize_update_version(
+            &resolved_tag,
+            env!("CARGO_PKG_VERSION"),
+            &resolved_tag,
+        )?;
+        let base = base_url.unwrap_or_else(|| {
+            format!("https://github.com/{repo}/releases/download/{resolved_tag}")
+        });
+        (base, release_version, None)
+    };
 
     let staged_cli = install_dir.join(format!(".infra.update.{}{}", std::process::id(), extension));
     let staged_agent = install_dir.join(format!(
@@ -558,7 +590,7 @@ async fn update_command(
         &asset,
         extension,
         &staged_cli,
-        &manifest,
+        expected_digests.as_ref(),
     )
     .await?;
     if let Err(error) = download_verified_release_asset(
@@ -568,7 +600,7 @@ async fn update_command(
         &asset,
         extension,
         &staged_agent,
-        &manifest,
+        expected_digests.as_ref(),
     )
     .await
     {
@@ -615,13 +647,24 @@ async fn download_verified_release_asset(
     asset: &str,
     extension: &str,
     destination: &Path,
-    manifest: &release_verify::ReleaseManifest,
+    manifest_assets: Option<&std::collections::HashMap<String, String>>,
 ) -> anyhow::Result<()> {
     let name = format!("{binary}-{asset}{extension}");
-    let expected = manifest
-        .assets
-        .get(&name)
-        .ok_or_else(|| anyhow!("asset {name} is missing from the signed release manifest"))?;
+    let expected = if let Some(assets) = manifest_assets {
+        assets
+            .get(&name)
+            .ok_or_else(|| anyhow!("asset {name} is missing from the signed release manifest"))?
+            .clone()
+    } else {
+        let checksum_text = client
+            .get(format!("{base}/{name}.sha256"))
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        release_verify::parse_sha256_checksum_file(&checksum_text, &name)?
+    };
     let bytes = client
         .get(format!("{base}/{name}"))
         .send()
@@ -630,7 +673,7 @@ async fn download_verified_release_asset(
         .bytes()
         .await?;
     let actual = format!("{:x}", Sha256::digest(&bytes));
-    if actual != *expected {
+    if actual != expected {
         return Err(anyhow!(
             "SHA-256 mismatch for {name}: expected {expected}, got {actual}"
         ));

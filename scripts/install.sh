@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-REPO="Phloraxx/infra-v2"
+REPO="Phloraxx/infra-mcp"
 VERSION="latest"
 VERSION_REQUESTED=0
 # Prereleases are excluded by GitHub releases/latest. Pin the published test tag.

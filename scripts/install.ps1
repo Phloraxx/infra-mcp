@@ -10,7 +10,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Repo = "Phloraxx/infra-v2"
+$Repo = "Phloraxx/infra-mcp"
 
 # Avoid invoking .ToString() on a potentially missing environment/API value.
 $DetectedArchitecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture

@@ -1,0 +1,16 @@
+[Unit]
+Description=Infra MCP gateway (loopback)
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=INFRA_GATEWAY_BIND=127.0.0.1:18883
+Environment=INFRA_DB_PATH=%h/.local/share/infra-gateway/infra.db
+Environment=INFRA_DASHBOARD_AUTH_FILE=%h/.local/share/infra-gateway/owner-auth.json
+ExecStart=%h/.local/share/infra-gateway/infra-gateway
+Restart=on-failure
+RestartSec=2
+UMask=0077
+
+[Install]
+WantedBy=default.target

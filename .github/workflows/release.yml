@@ -39,13 +39,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.0
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p infra-agent -p infra-cli
+      - name: Build Linux gateway binary
+        if: startsWith(matrix.asset, 'linux-')
+        run: cargo build --release --locked -p infra-gateway
       - name: Package binaries and SHA-256 checksums
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           $extension = '${{ matrix.extension }}'
           $asset = '${{ matrix.asset }}'
-          foreach ($binary in @('infra', 'infra-agent')) {
+          $binaries = @('infra', 'infra-agent')
+          if ($asset -like 'linux-*') {
+            $binaries += 'infra-gateway'
+          }
+          foreach ($binary in $binaries) {
             $source = "target/release/$binary$extension"
             $name = "$binary-$asset$extension"
             $destination = "dist/$name"
