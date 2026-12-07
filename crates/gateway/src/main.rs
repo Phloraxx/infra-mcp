@@ -2163,7 +2163,13 @@ async fn download_install_sh(State(state): State<AppState>, headers: HeaderMap) 
 
 async fn download_install_ps1(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let body = if let Some(ws_url) = install_gateway_ws_url(&state, &headers) {
-        format!("$env:INFRA_DEFAULT_GATEWAY = '{ws_url}'\n{INSTALL_PS1}")
+        let marker = "$ErrorActionPreference = \"Stop\"";
+        let injected = format!("{marker}\n$env:INFRA_DEFAULT_GATEWAY = '{ws_url}'");
+        if INSTALL_PS1.contains(marker) {
+            INSTALL_PS1.replacen(marker, &injected, 1)
+        } else {
+            format!("$env:INFRA_DEFAULT_GATEWAY = '{ws_url}'\n{INSTALL_PS1}")
+        }
     } else {
         INSTALL_PS1.to_string()
     };
@@ -4538,6 +4544,30 @@ mod tests {
         assert_eq!(
             install_gateway_ws_url(&state, &headers).as_deref(),
             Some("wss://infra.example.com/agent")
+        );
+    }
+
+    #[tokio::test]
+    async fn download_install_ps1_injects_gateway_after_param_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("infra.db")).unwrap();
+        let state = AppState::new(store, None, None);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "infra.example.com".parse().unwrap());
+        headers.insert("x-forwarded-proto", "https".parse().unwrap());
+
+        let response = download_install_ps1(State(state), headers).await;
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let script = std::str::from_utf8(&bytes).unwrap();
+        let param_idx = script.find("param(").unwrap();
+        let env_idx = script
+            .find("$env:INFRA_DEFAULT_GATEWAY = 'wss://infra.example.com/agent'")
+            .unwrap();
+        assert!(
+            param_idx < env_idx,
+            "param(...) must precede executable statements in PowerShell"
         );
     }
 }
