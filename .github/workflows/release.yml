@@ -9,6 +9,9 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: ${{ matrix.asset }}
     strategy:
@@ -35,9 +38,15 @@ jobs:
             extension: ".exe"
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # Rust 1.99.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Pin the publisher key in the native updater
+        shell: pwsh
+        run: |
+          $key = (Get-Content -Raw scripts/release-publisher-key.txt).Trim()
+          if ([Convert]::FromBase64String($key).Length -ne 32) { throw "Invalid Infra publisher key" }
+          Add-Content -Path $env:GITHUB_ENV -Value "INFRA_RELEASE_PUBLIC_KEY_B64=$key"
       - run: cargo build --release --locked -p infra-agent -p infra-cli
       - name: Build Linux gateway binary
         if: startsWith(matrix.asset, 'linux-')
@@ -60,7 +69,7 @@ jobs:
             $hash = (Get-FileHash -Algorithm SHA256 $destination).Hash.ToLowerInvariant()
             Set-Content -NoNewline -Encoding ascii "$destination.sha256" "$hash  $name"
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: infra-${{ matrix.asset }}
           path: dist/*
@@ -68,17 +77,28 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: infra-*
           path: release
           merge-multiple: true
+      - name: Verify and sign release artifacts
+        env:
+          INFRA_RELEASE_SIGNING_KEY_B64: ${{ secrets.INFRA_RELEASE_SIGNING_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/main
+          python3 scripts/sign-release.py --directory release --version "$GITHUB_REF_NAME" \
+            --source-commit "$(git rev-parse HEAD)" --release-index "$(git rev-list --count HEAD)"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
