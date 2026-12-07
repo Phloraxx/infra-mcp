@@ -100,6 +100,10 @@ struct CimdDocument {
 }
 
 impl OAuthState {
+    pub fn clear_codes(&self) {
+        self.codes.blocking_lock().clear();
+    }
+
     pub async fn issue_code(&self, code: AuthorizationCode) -> Result<String, &'static str> {
         let mut raw = [0u8; 32];
         getrandom::fill(&mut raw).map_err(|_| "random source unavailable")?;

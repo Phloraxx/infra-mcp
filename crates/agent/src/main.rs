@@ -56,6 +56,7 @@ struct Config {
 
 #[derive(Clone)]
 struct AgentContext {
+    state_dir: PathBuf,
     jobs: Jobs,
     terminals: Terminals,
     transfers: Transfers,
@@ -191,6 +192,7 @@ async fn main() -> anyhow::Result<()> {
         device_name: requested_name,
     };
     let context = AgentContext {
+        state_dir: state_dir.clone(),
         jobs: Jobs::new(&state_dir, platform.boot_id.clone())?,
         terminals: Terminals::new(&state_dir, platform.boot_id.clone())?,
         transfers: Transfers::new(&state_dir, platform.boot_id.clone())?,
@@ -342,6 +344,7 @@ async fn run_connection(
         "exec".into(),
         "files".into(),
         infra_protocol::FILE_LIST_PAGINATION_CAPABILITY.into(),
+        infra_protocol::SAFE_RECURSIVE_DELETE_CAPABILITY.into(),
         "search".into(),
         "processes".into(),
         "jobs".into(),
@@ -706,7 +709,8 @@ async fn dispatch(request: AgentRequest, context: AgentContext) -> AgentResponse
             .await
         }
         AgentOperation::Files(request) => {
-            tokio::task::spawn_blocking(move || files::handle(request))
+            let state_dir = context.state_dir.clone();
+            tokio::task::spawn_blocking(move || files::handle(request, &state_dir))
                 .await
                 .unwrap_or_else(|e| OperationResult::Failed {
                     error: e.to_string(),

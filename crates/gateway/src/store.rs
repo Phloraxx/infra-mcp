@@ -92,6 +92,8 @@ pub struct AuditRecord {
     pub action: String,
     pub outcome: String,
     pub request_id: Option<String>,
+    pub target_path: Option<String>,
+    pub recursive: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -104,6 +106,45 @@ impl Store {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            if parent.canonicalize()?.parent().is_none() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "INFRA_DB_PATH must use a dedicated data directory",
+                )
+                .into());
+            }
+            #[cfg(unix)]
+            set_private_mode(parent, 0o700)?;
+        } else {
+            #[cfg(unix)]
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "INFRA_DB_PATH must use a dedicated data directory",
+            )
+            .into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true).mode(0o600);
+            match options.open(&path) {
+                Ok(_) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    set_private_mode(&path, 0o600)?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+            for suffix in ["-wal", "-shm", "-journal"] {
+                let mut sidecar = path.as_os_str().to_os_string();
+                sidecar.push(suffix);
+                match set_private_mode(Path::new(&sidecar), 0o600) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(error.into()),
+                }
+            }
         }
         let store = Self { path };
         store.migrate()?;
@@ -120,6 +161,13 @@ impl Store {
     fn migrate(&self) -> Result<(), StoreError> {
         let conn = self.connection()?;
         let mut version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version > 7 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "database schema is newer than this gateway",
+            )
+            .into());
+        }
         if version == 0 {
             conn.execute_batch(
                 r#"
@@ -236,6 +284,15 @@ impl Store {
                 CREATE INDEX IF NOT EXISTS oauth_tokens_client_idx ON oauth_tokens(client_id);
                 PRAGMA user_version=6;
                 "#,
+            )?;
+        }
+        if version < 7 {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE audit_events ADD COLUMN target_path TEXT;
+                 ALTER TABLE audit_events ADD COLUMN recursive INTEGER;
+                 PRAGMA user_version=7;
+                 COMMIT;",
             )?;
         }
         Ok(())
@@ -482,28 +539,68 @@ impl Store {
     }
 
     pub fn get_or_init_oauth_secret(&self) -> Result<String, StoreError> {
+        let mut key_path = self.path.as_os_str().to_os_string();
+        key_path.push(".oauth-key");
+        let path = PathBuf::from(key_path);
         let mut conn = self.connection()?;
+        conn.pragma_update(None, "secure_delete", "ON")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(existing) = tx
-            .query_row(
-                "SELECT value FROM gateway_meta WHERE key='oauth_signing_secret'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
+        let secret = match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {
+                #[cfg(unix)]
+                set_private_mode(&path, 0o600)?;
+                fs::read_to_string(&path)?
+            }
+            Ok(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "OAuth key must be a regular file",
+                )
+                .into());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                use std::io::Write;
+                let mut raw = [0_u8; 32];
+                getrandom::fill(&mut raw).map_err(|_| StoreError::Random)?;
+                let secret = URL_SAFE_NO_PAD.encode(raw);
+                let parent = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+                temp.write_all(secret.as_bytes())?;
+                temp.as_file().sync_all()?;
+                temp.persist_noclobber(&path).map_err(|error| error.error)?;
+                #[cfg(unix)]
+                fs::File::open(parent)?.sync_all()?;
+                secret
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if !URL_SAFE_NO_PAD
+            .decode(&secret)
+            .is_ok_and(|key| key.len() == 32)
         {
-            tx.commit()?;
-            return Ok(existing);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid OAuth signing key",
+            )
+            .into());
         }
-        let mut raw = [0_u8; 32];
-        getrandom::fill(&mut raw).map_err(|_| StoreError::Random)?;
-        let secret = URL_SAFE_NO_PAD.encode(raw);
-        tx.execute(
-            "INSERT INTO gateway_meta(key, value) VALUES ('oauth_signing_secret', ?1)",
-            params![secret],
+        let removed = tx.execute(
+            "DELETE FROM gateway_meta WHERE key='oauth_signing_secret'",
+            [],
         )?;
+        if removed > 0 {
+            revoke_oauth_sessions(&tx)?;
+        }
         tx.commit()?;
         Ok(secret)
+    }
+
+    pub fn revoke_oauth_sessions(&self) -> Result<(), StoreError> {
+        revoke_oauth_sessions(&self.connection()?)?;
+        Ok(())
     }
 
     pub fn upsert_oauth_client(
@@ -676,10 +773,22 @@ impl Store {
         outcome: &str,
         request_id: Option<&str>,
     ) -> Result<(), StoreError> {
+        self.record_activity_with_target(device_id, action, outcome, request_id, None)
+    }
+
+    pub fn record_activity_with_target(
+        &self,
+        device_id: Option<&str>,
+        action: &str,
+        outcome: &str,
+        request_id: Option<&str>,
+        target: Option<(&str, bool)>,
+    ) -> Result<(), StoreError> {
         let conn = self.connection()?;
+        let (path, recursive) = target.unzip();
         conn.execute(
-            "INSERT INTO audit_events(at_ms, device_id, action, outcome, request_id) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![now_ms() as i64, device_id, action, outcome, request_id],
+            "INSERT INTO audit_events(at_ms, device_id, action, outcome, request_id, target_path, recursive) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![now_ms() as i64, device_id, action, outcome, request_id, path, recursive],
         )?;
         Ok(())
     }
@@ -688,7 +797,7 @@ impl Store {
         let conn = self.connection()?;
         let limit = limit.clamp(1, 200) as i64;
         let mut stmt = conn.prepare(
-            r#"SELECT a.id, a.at_ms, a.device_id, d.device_name, a.action, a.outcome, a.request_id
+            r#"SELECT a.id, a.at_ms, a.device_id, d.device_name, a.action, a.outcome, a.request_id, a.target_path, a.recursive
                FROM audit_events a
                LEFT JOIN devices d ON d.device_id=a.device_id
                ORDER BY a.at_ms DESC, a.id DESC
@@ -703,11 +812,43 @@ impl Store {
                 action: row.get(4)?,
                 outcome: row.get(5)?,
                 request_id: row.get(6)?,
+                target_path: row.get(7)?,
+                recursive: row.get(8)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StoreError::from)
     }
+}
+
+fn revoke_oauth_sessions(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE oauth_tokens SET revoked_at_ms=?1 WHERE revoked_at_ms IS NULL",
+        params![now_ms() as i64],
+    )
+}
+
+#[cfg(unix)]
+fn set_private_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !(metadata.is_file() || metadata.is_dir()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "gateway storage must be a regular file or a dedicated directory",
+        ));
+    }
+    let existing = metadata.permissions().mode() & 0o7777;
+    if metadata.is_dir() && existing & 0o7000 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "gateway storage must use a dedicated directory without special mode bits",
+        ));
+    }
+    if existing != mode {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
 }
 
 fn decode_device(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRecord> {
@@ -914,6 +1055,64 @@ mod tests {
         assert!(store.delete_device(&enrolled.device_id).unwrap());
         assert!(store.get_device(&enrolled.device_id).unwrap().is_none());
         assert!(!store.delete_device(&enrolled.device_id).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_storage_permissions_are_tightened_on_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("infra.db");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&path, b"").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let store = Store::open(&path).unwrap();
+        store.get_or_init_oauth_secret().unwrap();
+        assert_eq!(
+            fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        for file in [path, dir.path().join("infra.db.oauth-key")] {
+            assert_eq!(
+                fs::metadata(file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[test]
+    fn database_oauth_key_is_retired_and_existing_sessions_revoked() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path().join("infra.db")).unwrap();
+        let conn = store.connection().unwrap();
+        let old_key = URL_SAFE_NO_PAD.encode([7u8; 32]);
+        conn.execute(
+            "INSERT INTO gateway_meta(key,value) VALUES ('oauth_signing_secret', ?1)",
+            [&old_key],
+        )
+        .unwrap();
+        let now = now_ms();
+        store
+            .upsert_oauth_client("test", None, &[], "dcr", now, now + 60000)
+            .unwrap();
+        store
+            .record_oauth_session("old-session", "test", "infra:control", now + 60000)
+            .unwrap();
+        assert_ne!(store.get_or_init_oauth_secret().unwrap(), old_key);
+        assert!(!store.is_oauth_session_active("old-session").unwrap());
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM gateway_meta", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        store
+            .record_oauth_session("new-session", "test", "infra:control", now + 60000)
+            .unwrap();
+        store.get_or_init_oauth_secret().unwrap();
+        assert!(store.is_oauth_session_active("new-session").unwrap());
+        store.revoke_oauth_sessions().unwrap();
+        assert!(!store.is_oauth_session_active("new-session").unwrap());
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
-use uuid::Uuid;
+use tempfile::NamedTempFile;
 
 const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -32,8 +32,8 @@ struct FileEntry {
     modified_unix_ms: Option<u64>,
 }
 
-pub fn handle(request: FileRequest) -> OperationResult {
-    match handle_inner(request.action) {
+pub fn handle(request: FileRequest, state_dir: &Path) -> OperationResult {
+    match handle_inner(request.action, state_dir) {
         Ok(body) => OperationResult::Ok { body },
         Err(FileError::Other(message)) => OperationResult::Failed { error: message },
     }
@@ -50,7 +50,7 @@ impl From<std::io::Error> for FileError {
     }
 }
 
-fn handle_inner(action: FileAction) -> Result<serde_json::Value, FileError> {
+fn handle_inner(action: FileAction, state_dir: &Path) -> Result<serde_json::Value, FileError> {
     match action {
         FileAction::Read {
             path,
@@ -78,10 +78,14 @@ fn handle_inner(action: FileAction) -> Result<serde_json::Value, FileError> {
             if create_parents && let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let mut file = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)?;
+            let mut options = fs::OpenOptions::new();
+            options.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&path)?;
             file.write_all(content.as_bytes())?;
             file.flush()?;
             Ok(serde_json::json!({"ok": true, "path": display(&path), "bytes": content.len()}))
@@ -115,7 +119,17 @@ fn handle_inner(action: FileAction) -> Result<serde_json::Value, FileError> {
         } => {
             let source = PathBuf::from(source);
             let destination = PathBuf::from(destination);
-            copy_path(&source, &destination, recursive)?;
+            let canonical_source = source.canonicalize()?;
+            let absolute_destination = std::path::absolute(&destination)?;
+            for ancestor in absolute_destination.ancestors() {
+                if ancestor
+                    .canonicalize()
+                    .is_ok_and(|path| path.starts_with(&canonical_source))
+                {
+                    return Err(FileError::Other("cannot copy a path into itself".into()));
+                }
+            }
+            copy_path(&source, &destination, recursive, 0)?;
             Ok(
                 serde_json::json!({"ok": true, "source": display(&source), "destination": display(&destination)}),
             )
@@ -138,9 +152,48 @@ fn handle_inner(action: FileAction) -> Result<serde_json::Value, FileError> {
         FileAction::DeletePermanent { path, recursive } => {
             let path = PathBuf::from(path);
             let metadata = fs::symlink_metadata(&path)?;
-            if metadata.is_dir() {
+            if is_link(&metadata) {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::FileTypeExt;
+                    use std::os::windows::fs::MetadataExt;
+                    if metadata.file_type().is_symlink_dir()
+                        || metadata.file_attributes() & 0x10 != 0
+                    {
+                        fs::remove_dir(&path)?;
+                    } else {
+                        fs::remove_file(&path)?;
+                    }
+                }
+                #[cfg(not(windows))]
+                fs::remove_file(&path)?;
+            } else if metadata.is_dir() {
                 if recursive {
-                    fs::remove_dir_all(&path)?;
+                    if !path.is_absolute() {
+                        return Err(FileError::Other(
+                            "recursive deletion requires an absolute path".into(),
+                        ));
+                    }
+                    let target = path.canonicalize()?;
+                    let home = std::env::home_dir()
+                        .ok_or_else(|| {
+                            FileError::Other(
+                                "cannot determine home directory for safe recursive deletion"
+                                    .into(),
+                            )
+                        })?
+                        .canonicalize()?;
+                    let state_dir = state_dir.canonicalize()?;
+                    if target.parent().is_none()
+                        || home.starts_with(&target)
+                        || state_dir.starts_with(&target)
+                        || target.starts_with(&state_dir)
+                    {
+                        return Err(FileError::Other(
+                            "refusing recursive deletion of a protected directory".into(),
+                        ));
+                    }
+                    fs::remove_dir_all(&target)?;
                 } else {
                     fs::remove_dir(&path)?;
                 }
@@ -402,31 +455,55 @@ fn stat(path: &Path) -> Result<serde_json::Value, FileError> {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let temp = parent.join(format!(".infra-write-{}.tmp", Uuid::new_v4()));
-    let result = (|| -> Result<(), std::io::Error> {
-        let mut file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        #[cfg(windows)]
-        if path.exists() {
-            fs::remove_file(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let permissions = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
+        Ok(_) => {
+            return Err(FileError::Other(
+                "destination must be a regular file".into(),
+            ));
         }
-        fs::rename(&temp, path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let mut temp = NamedTempFile::new_in(parent)?;
+    temp.write_all(bytes)?;
+    if let Some(permissions) = permissions {
+        temp.as_file().set_permissions(permissions)?;
     }
-    result.map_err(FileError::from)
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
-fn copy_path(source: &Path, destination: &Path, recursive: bool) -> Result<(), FileError> {
-    let metadata = fs::metadata(source)?;
+fn copy_path(
+    source: &Path,
+    destination: &Path,
+    recursive: bool,
+    depth: usize,
+) -> Result<(), FileError> {
+    const MAX_COPY_DEPTH: usize = 128;
+    if depth > MAX_COPY_DEPTH {
+        return Err(FileError::Other(
+            "recursive copy exceeds maximum directory depth".into(),
+        ));
+    }
+    let metadata = fs::symlink_metadata(source)?;
+    if let Ok(metadata) = fs::symlink_metadata(destination)
+        && is_link(&metadata)
+    {
+        return Err(FileError::Other(
+            "copy destination is a symbolic link or reparse point".into(),
+        ));
+    }
+    if is_link(&metadata) {
+        return Err(FileError::Other(
+            "copy source is a symbolic link or reparse point".into(),
+        ));
+    }
     if metadata.is_dir() {
         if !recursive {
             return Err(FileError::Other(
@@ -436,15 +513,35 @@ fn copy_path(source: &Path, destination: &Path, recursive: bool) -> Result<(), F
         fs::create_dir_all(destination)?;
         for entry in fs::read_dir(source)? {
             let entry = entry?;
-            copy_path(&entry.path(), &destination.join(entry.file_name()), true)?;
+            copy_path(
+                &entry.path(),
+                &destination.join(entry.file_name()),
+                true,
+                depth + 1,
+            )?;
         }
-    } else {
+    } else if metadata.is_file() {
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent)?;
         }
         fs::copy(source, destination)?;
+    } else {
+        return Err(FileError::Other(
+            "copy source must be a regular file or directory".into(),
+        ));
     }
     Ok(())
+}
+
+fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT also covers directory junctions.
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
 }
 
 fn display(path: &Path) -> String {
@@ -463,6 +560,74 @@ fn system_time_ms(time: std::time::SystemTime) -> Option<u64> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn write_respects_missing_parent_flag() {
+        let dir = tempdir().unwrap();
+        let parent = dir.path().join("missing");
+        let path = display(&parent.join("file"));
+        let action = |create_parents| FileAction::Write {
+            path: path.clone(),
+            content: "fixture".into(),
+            create_parents,
+        };
+        assert!(handle_inner(action(false), dir.path()).is_err());
+        assert!(!parent.exists());
+        handle_inner(action(true), dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "fixture");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_keeps_restrictive_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("fixture");
+        atomic_write(&path, b"old").unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        exact_edit(&path, "old", "updated", None).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "updated");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recursive_copy_does_not_follow_symbolic_links() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let outside = dir.path().join("outside");
+        fs::write(&outside, b"outside fixture").unwrap();
+        std::os::unix::fs::symlink(&outside, source.join("link")).unwrap();
+        let destination = dir.path().join("destination");
+        assert!(copy_path(&source, &destination, true, 0).is_err());
+        assert!(!destination.join("link").exists());
+    }
+
+    #[test]
+    fn recursive_delete_rejects_agent_state_and_allows_disposable_directory() {
+        let dir = tempdir().unwrap();
+        let state = dir.path().join("state");
+        let target = dir.path().join("target");
+        fs::create_dir(&state).unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("fixture"), b"fixture").unwrap();
+        let action = |path: &Path| FileAction::DeletePermanent {
+            path: display(path),
+            recursive: true,
+        };
+        assert!(handle_inner(action(&state), &state).is_err());
+        assert!(state.is_dir());
+        handle_inner(action(&target), &state).unwrap();
+        assert!(!target.exists());
+    }
 
     #[test]
     fn directory_pages_cover_more_than_the_old_cap_in_sorted_order() {

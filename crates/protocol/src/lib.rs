@@ -9,6 +9,7 @@ pub const DEFAULT_CONTROL_FRAME_LIMIT: usize = 8 * 1024 * 1024;
 pub const DEFAULT_READ_LIMIT: usize = 64 * 1024;
 pub const MAX_READ_LIMIT: usize = 1024 * 1024;
 pub const FILE_LIST_PAGINATION_CAPABILITY: &str = "files.list_page";
+pub const SAFE_RECURSIVE_DELETE_CAPABILITY: &str = "files.safe_recursive_delete";
 pub const MAX_DIRECTORY_PAGE_SIZE: usize = 1000;
 pub const MAX_DIRECTORY_ENTRIES: usize = 100_000;
 pub const MAX_DIRECTORY_PAGE_BYTES: usize = 512 * 1024;
