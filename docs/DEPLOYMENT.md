@@ -39,3 +39,9 @@ On Unix, point `INFRA_DB_PATH` into a dedicated gateway data directory owned by 
 The first startup after upgrading a database that stored the OAuth key creates `<db-path>.oauth-key`, removes the old key and revokes existing OAuth sessions. Reauthorize connected MCP clients. Changing the dashboard password also clears pending authorization codes and revokes OAuth sessions. Device identities stay paired. Legacy shared credentials are accepted only for existing, active devices without a public key. Pair those devices with a current agent before removing the shared credential.
 
 Recursive permanent deletion requires a matching `confirm_path`, an absolute target, and a current agent with recursive deletion safeguards. Deletion targets and results appear in Activity and its API.
+
+## Signed releases
+
+The release workflow runs the cross-platform CI checks, embeds the publisher key from `scripts/release-publisher-key.txt` in each updater build, and signs the verified asset set before publishing. It requires the matching Ed25519 seed in the repository Actions secret `INFRA_RELEASE_SIGNING_KEY_B64`. Provision that secret through GitHub's secret settings. A missing or mismatched seed stops publication.
+
+A fresh installation uses the bootstrap trust model of its installer. Updates from publisher-pinned builds require the signature in addition to the asset digests. Keep the existing publisher key when rolling out to enrolled devices that already pin it.
