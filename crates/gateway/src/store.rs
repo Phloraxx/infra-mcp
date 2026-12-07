@@ -101,6 +101,105 @@ pub struct Store {
     path: PathBuf,
 }
 
+// The array index is the preceding schema version.
+const MIGRATIONS: &[&str] = &[
+    // Schema 1
+    r#"
+    CREATE TABLE IF NOT EXISTS devices (
+        device_id TEXT PRIMARY KEY,
+        device_name TEXT NOT NULL,
+        public_key BLOB,
+        platform TEXT NOT NULL DEFAULT '',
+        arch TEXT NOT NULL DEFAULT '',
+        agent_version TEXT NOT NULL DEFAULT '',
+        boot_id TEXT NOT NULL DEFAULT '',
+        capabilities_json TEXT NOT NULL DEFAULT '[]',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        paired_at_ms INTEGER NOT NULL,
+        last_seen_ms INTEGER NOT NULL,
+        revoked INTEGER NOT NULL DEFAULT 0,
+        reconcile_json TEXT
+    );
+    CREATE TABLE IF NOT EXISTS enrollments (
+        enrollment_id TEXT PRIMARY KEY,
+        code_hash BLOB NOT NULL UNIQUE,
+        created_at_ms INTEGER NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        consumed_at_ms INTEGER,
+        request_id TEXT,
+        device_id TEXT,
+        public_key BLOB,
+        FOREIGN KEY(device_id) REFERENCES devices(device_id)
+    );
+    CREATE INDEX IF NOT EXISTS enrollments_expires_idx
+        ON enrollments(expires_at_ms);
+    "#,
+    // Schema 2
+    r#"
+    CREATE TABLE IF NOT EXISTS audit_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at_ms INTEGER NOT NULL,
+        device_id TEXT,
+        action TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        request_id TEXT,
+        FOREIGN KEY(device_id) REFERENCES devices(device_id)
+    );
+    CREATE INDEX IF NOT EXISTS audit_events_at_idx ON audit_events(at_ms DESC);
+    CREATE INDEX IF NOT EXISTS audit_events_device_idx ON audit_events(device_id, at_ms DESC);
+    "#,
+    // Schema 3
+    "ALTER TABLE devices ADD COLUMN last_disconnect_reason TEXT;
+     ALTER TABLE devices ADD COLUMN last_disconnect_at_ms INTEGER;",
+    // Schema 4
+    "CREATE TABLE IF NOT EXISTS pair_requests (
+        request_id TEXT PRIMARY KEY,
+        code TEXT NOT NULL,
+        public_key BLOB NOT NULL,
+        device_name TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        arch TEXT NOT NULL,
+        agent_version TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        approved_at_ms INTEGER,
+        device_id TEXT,
+        FOREIGN KEY(device_id) REFERENCES devices(device_id)
+     );
+     CREATE INDEX IF NOT EXISTS pair_requests_expires_idx ON pair_requests(expires_at_ms);",
+    // Schema 5
+    "ALTER TABLE devices ADD COLUMN display_name TEXT;",
+    // Schema 6
+    r#"
+    CREATE TABLE IF NOT EXISTS gateway_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS oauth_clients (
+        client_id TEXT PRIMARY KEY,
+        client_name TEXT,
+        redirect_uris_json TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        issued_at_ms INTEGER NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        revoked_at_ms INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS oauth_tokens (
+        token_id TEXT PRIMARY KEY,
+        client_id TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        issued_at_ms INTEGER NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        revoked_at_ms INTEGER,
+        FOREIGN KEY(client_id) REFERENCES oauth_clients(client_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS oauth_tokens_client_idx ON oauth_tokens(client_id);
+    "#,
+    // Schema 7
+    "ALTER TABLE audit_events ADD COLUMN target_path TEXT;
+     ALTER TABLE audit_events ADD COLUMN recursive INTEGER;",
+];
+
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref().to_path_buf();
@@ -159,142 +258,26 @@ impl Store {
     }
 
     fn migrate(&self) -> Result<(), StoreError> {
-        let conn = self.connection()?;
-        let mut version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 7 {
+        let mut conn = self.connection()?;
+        // Read the version under the writer lock so concurrent startups apply
+        // each migration only once. Dropping the transaction rolls back DDL.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version as usize > MIGRATIONS.len() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "database schema is newer than this gateway",
             )
             .into());
         }
-        if version == 0 {
-            conn.execute_batch(
-                r#"
-                PRAGMA journal_mode=WAL;
-                CREATE TABLE IF NOT EXISTS devices (
-                    device_id TEXT PRIMARY KEY,
-                    device_name TEXT NOT NULL,
-                    public_key BLOB,
-                    platform TEXT NOT NULL DEFAULT '',
-                    arch TEXT NOT NULL DEFAULT '',
-                    agent_version TEXT NOT NULL DEFAULT '',
-                    boot_id TEXT NOT NULL DEFAULT '',
-                    capabilities_json TEXT NOT NULL DEFAULT '[]',
-                    metadata_json TEXT NOT NULL DEFAULT '{}',
-                    paired_at_ms INTEGER NOT NULL,
-                    last_seen_ms INTEGER NOT NULL,
-                    revoked INTEGER NOT NULL DEFAULT 0,
-                    reconcile_json TEXT
-                );
-                CREATE TABLE IF NOT EXISTS enrollments (
-                    enrollment_id TEXT PRIMARY KEY,
-                    code_hash BLOB NOT NULL UNIQUE,
-                    created_at_ms INTEGER NOT NULL,
-                    expires_at_ms INTEGER NOT NULL,
-                    consumed_at_ms INTEGER,
-                    request_id TEXT,
-                    device_id TEXT,
-                    public_key BLOB,
-                    FOREIGN KEY(device_id) REFERENCES devices(device_id)
-                );
-                CREATE INDEX IF NOT EXISTS enrollments_expires_idx
-                    ON enrollments(expires_at_ms);
-                PRAGMA user_version=1;
-                "#,
-            )?;
-            version = 1;
+        for (index, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", (index + 1) as u32)?;
         }
-        if version < 2 {
-            conn.execute_batch(
-                r#"
-                CREATE TABLE IF NOT EXISTS audit_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    at_ms INTEGER NOT NULL,
-                    device_id TEXT,
-                    action TEXT NOT NULL,
-                    outcome TEXT NOT NULL,
-                    request_id TEXT,
-                    FOREIGN KEY(device_id) REFERENCES devices(device_id)
-                );
-                CREATE INDEX IF NOT EXISTS audit_events_at_idx ON audit_events(at_ms DESC);
-                CREATE INDEX IF NOT EXISTS audit_events_device_idx ON audit_events(device_id, at_ms DESC);
-                PRAGMA user_version=2;
-                "#,
-            )?;
-        }
-        if version < 3 {
-            conn.execute_batch(
-                "ALTER TABLE devices ADD COLUMN last_disconnect_reason TEXT;
-                 ALTER TABLE devices ADD COLUMN last_disconnect_at_ms INTEGER;
-                 PRAGMA user_version=3;",
-            )?;
-        }
-        if version < 4 {
-            conn.execute_batch(
-                "CREATE TABLE IF NOT EXISTS pair_requests (
-                    request_id TEXT PRIMARY KEY,
-                    code TEXT NOT NULL,
-                    public_key BLOB NOT NULL,
-                    device_name TEXT NOT NULL,
-                    platform TEXT NOT NULL,
-                    arch TEXT NOT NULL,
-                    agent_version TEXT NOT NULL,
-                    created_at_ms INTEGER NOT NULL,
-                    expires_at_ms INTEGER NOT NULL,
-                    approved_at_ms INTEGER,
-                    device_id TEXT,
-                    FOREIGN KEY(device_id) REFERENCES devices(device_id)
-                 );
-                 CREATE INDEX IF NOT EXISTS pair_requests_expires_idx ON pair_requests(expires_at_ms);
-                 PRAGMA user_version=4;",
-            )?;
-        }
-        if version < 5 {
-            conn.execute_batch(
-                "ALTER TABLE devices ADD COLUMN display_name TEXT;
-                 PRAGMA user_version=5;",
-            )?;
-        }
-        if version < 6 {
-            conn.execute_batch(
-                r#"
-                CREATE TABLE IF NOT EXISTS gateway_meta (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS oauth_clients (
-                    client_id TEXT PRIMARY KEY,
-                    client_name TEXT,
-                    redirect_uris_json TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    issued_at_ms INTEGER NOT NULL,
-                    expires_at_ms INTEGER NOT NULL,
-                    revoked_at_ms INTEGER
-                );
-                CREATE TABLE IF NOT EXISTS oauth_tokens (
-                    token_id TEXT PRIMARY KEY,
-                    client_id TEXT NOT NULL,
-                    scope TEXT NOT NULL,
-                    issued_at_ms INTEGER NOT NULL,
-                    expires_at_ms INTEGER NOT NULL,
-                    revoked_at_ms INTEGER,
-                    FOREIGN KEY(client_id) REFERENCES oauth_clients(client_id) ON DELETE CASCADE
-                );
-                CREATE INDEX IF NOT EXISTS oauth_tokens_client_idx ON oauth_tokens(client_id);
-                PRAGMA user_version=6;
-                "#,
-            )?;
-        }
-        if version < 7 {
-            conn.execute_batch(
-                "BEGIN IMMEDIATE;
-                 ALTER TABLE audit_events ADD COLUMN target_path TEXT;
-                 ALTER TABLE audit_events ADD COLUMN recursive INTEGER;
-                 PRAGMA user_version=7;
-                 COMMIT;",
-            )?;
-        }
+        tx.commit()?;
+        // SQLite cannot change journal mode inside a transaction. If WAL setup
+        // is interrupted, the next startup retries with the completed schema.
+        conn.pragma_update(None, "journal_mode", "WAL")?;
         Ok(())
     }
 
@@ -1055,6 +1038,49 @@ mod tests {
         assert!(store.delete_device(&enrolled.device_id).unwrap());
         assert!(store.get_device(&enrolled.device_id).unwrap().is_none());
         assert!(!store.delete_device(&enrolled.device_id).unwrap());
+    }
+
+    #[test]
+    fn failed_migration_rolls_back_schema_and_preserves_existing_rows() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("infra.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..2] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.execute_batch(
+                "INSERT INTO devices(device_id, device_name, paired_at_ms, last_seen_ms)
+                     VALUES ('fixture', 'Legacy device', 1, 1);
+                 ALTER TABLE devices ADD COLUMN last_disconnect_at_ms INTEGER;",
+            )
+            .unwrap();
+        }
+        assert!(Store::open(&path).is_err());
+        {
+            let conn = Connection::open(&path).unwrap();
+            let version: u32 = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, 2);
+            assert!(
+                conn.prepare("SELECT last_disconnect_reason FROM devices")
+                    .is_err()
+            );
+            conn.execute_batch("ALTER TABLE devices DROP COLUMN last_disconnect_at_ms;")
+                .unwrap();
+        }
+        let store = Store::open(path).unwrap();
+        assert_eq!(
+            store.get_device("fixture").unwrap().unwrap().device_name,
+            "Legacy device"
+        );
+        let conn = store.connection().unwrap();
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version as usize, MIGRATIONS.len());
     }
 
     #[cfg(unix)]
