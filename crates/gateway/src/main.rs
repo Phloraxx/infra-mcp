@@ -1322,9 +1322,8 @@ async fn main() -> anyhow::Result<()> {
     if admin.as_deref().is_some_and(|value| value.len() < 32) {
         anyhow::bail!("INFRA_ADMIN_TOKEN must be at least 32 bytes when configured");
     }
-    let db_path = PathBuf::from(
-        std::env::var("INFRA_DB_PATH").unwrap_or_else(|_| "./data/infra-v2.db".into()),
-    );
+    let db_path =
+        PathBuf::from(std::env::var("INFRA_DB_PATH").unwrap_or_else(|_| "./data/infra.db".into()));
     let store = Store::open(db_path)?;
     let legacy = std::env::var("INFRA_LEGACY_AGENT_TOKEN")
         .ok()
