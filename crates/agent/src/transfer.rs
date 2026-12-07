@@ -106,9 +106,14 @@ impl Transfers {
         let dir = self.root.join(id.to_string());
         fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
         let staging = parent.join(format!(".infra-upload-{id}.part"));
-        fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
             .open(&staging)
             .map_err(|error| format!("create staging file: {error}"))?;
         let meta = TransferMeta {
@@ -474,6 +479,15 @@ mod tests {
             )
             .unwrap();
         let id = Uuid::parse_str(started["transfer"]["id"].as_str().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let staging = dir.path().join(format!(".infra-upload-{id}.part"));
+            assert_eq!(
+                fs::metadata(staging).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
         let encoded = STANDARD.encode(content);
         transfers.upload_chunk(id, 0, &encoded).unwrap();
         let retry = transfers.upload_chunk(id, 0, &encoded).unwrap();

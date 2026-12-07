@@ -29,6 +29,13 @@ Production runs `infra-gateway` bound to loopback (`127.0.0.1:18883`) behind Clo
 
 ## Backups
 
-Back up the SQLite database using SQLite's online `.backup` command (do not copy raw WAL files while active) alongside `owner-auth.json` and the agent state directory (`config.json` / `identity.json`).
+Back up the SQLite database using SQLite's online `.backup` command (do not copy raw WAL files while active) alongside `infra.db.oauth-key`, `owner-auth.json` and the agent state directory (`config.json` / `identity.json`).
 
 On `oracle-vm`, `important-backup.py` runs nightly (`cron 15 5 * * *`), takes an online SQLite snapshot + `PRAGMA quick_check` of `~/.local/share/infra-gateway/infra.db`, stages `owner-auth.json`, `~/.infra-v2/{config.json,identity.json}`, `~/.config/systemd/user/`, and `~/.cloudflared/`, seals with AES-256-CBC PBKDF2, and uploads to Backblaze B2 (`dokploy-backupsss/important/`).
+
+
+On Unix, point `INFRA_DB_PATH` into a dedicated gateway data directory owned by the gateway user. The gateway sets that directory to mode 0700 and the database, SQLite sidecars and local OAuth key to 0600. For a container bind mount, give UID 10001 ownership of the mount contents before startup. On Windows, restrict the directory ACL to the gateway account.
+
+The first startup after upgrading a database that stored the OAuth key creates `<db-path>.oauth-key`, removes the old key and revokes existing OAuth sessions. Reauthorize connected MCP clients. Changing the dashboard password also clears pending authorization codes and revokes OAuth sessions. Device identities stay paired. Legacy shared credentials are accepted only for existing, active devices without a public key. Pair those devices with a current agent before removing the shared credential.
+
+Recursive permanent deletion requires a matching `confirm_path`, an absolute target, and a current agent with recursive deletion safeguards. Deletion targets and results appear in Activity and its API.

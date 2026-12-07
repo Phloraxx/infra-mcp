@@ -164,7 +164,7 @@ $('#login-form').addEventListener('submit',async event=>{
 $('#password-change').addEventListener('submit',async event=>{
   event.preventDefault();const button=$('#password-change button'),current=$('#current-password').value,next=$('#new-password').value;$('#password-result').textContent='';
   if(next!==$('#confirm-password').value){$('#password-result').textContent='The new passwords do not match.';return;}button.disabled=true;
-  try{await jsonFetch('/api/auth/password',{method:'POST',body:JSON.stringify({current_password:current,new_password:next})});$('#password-change').reset();$('#password-result').textContent='Password changed. Other browser sessions are now signed out.';}
+  try{await jsonFetch('/api/auth/password',{method:'POST',body:JSON.stringify({current_password:current,new_password:next})});$('#password-change').reset();$('#password-result').textContent='Password changed. Other browser sessions were signed out. Reconnect any OAuth clients.';}
   catch(error){$('#password-result').textContent=error.message;}finally{button.disabled=false;}
 });
 function showView(name,title,subtitle){
@@ -210,7 +210,7 @@ function sessionRow(s){
 }
 function activityRow(a){
   const outcome=String(a.outcome||'');const state=outcome==='ok'||outcome==='success'?'ok':outcome.includes('fail')||outcome.includes('error')?'failed':'';
-  return `<div class="activity-row"><div class="activity-dot ${state}"></div><div><div class="session-title">${esc(a.action)}${a.device_name?` · ${esc(a.device_name)}`:''}</div><div class="session-meta">${relative(a.at_unix_ms)} · ${esc(outcome)}${a.request_id?` · ${esc(a.request_id)}`:''}</div></div></div>`;
+  return `<div class="activity-row"><div class="activity-dot ${state}"></div><div><div class="session-title">${esc(a.action)}${a.device_name?` · ${esc(a.device_name)}`:''}</div><div class="session-meta">${relative(a.at_unix_ms)} · ${esc(outcome)}${a.request_id?` · ${esc(a.request_id)}`:''}</div>${a.target_path?`<div class="session-meta" style="overflow-wrap:anywhere">${esc(a.target_path)}${a.recursive?' · recursive':''}</div>`: ''}</div></div>`;
 }
 function activeSession(s){return ['running','starting','canceling','uploading','downloading'].includes(s.status);}
 function renderFleet(loaded){

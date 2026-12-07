@@ -28,3 +28,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.0
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
+      - name: Gateway and agent smoke test
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo build --locked -p infra-gateway -p infra-agent
+          python3 tests/gateway_agent_smoke.py

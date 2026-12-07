@@ -78,6 +78,7 @@ struct AppState {
     owner_auth: Option<Arc<auth::OwnerAuth>>,
     oauth_secret: Arc<str>,
     oauth: oauth::OAuthState,
+    oauth_grants: Arc<tokio::sync::Mutex<()>>,
     gateway_epoch: Uuid,
     next_generation: Arc<AtomicU64>,
     devices: Arc<RwLock<HashMap<String, DeviceConnection>>>,
@@ -87,29 +88,31 @@ struct AppState {
 }
 
 impl AppState {
-    fn new(store: Store, legacy_agent_token: Option<String>, admin_token: Option<String>) -> Self {
+    fn new(
+        store: Store,
+        legacy_agent_token: Option<String>,
+        admin_token: Option<String>,
+    ) -> Result<Self, store::StoreError> {
         let (events, _) = broadcast::channel(128);
+        let local_oauth_secret = store.get_or_init_oauth_secret()?;
         let oauth_secret = std::env::var("INFRA_OAUTH_SECRET")
             .ok()
             .filter(|v| v.len() >= 32)
-            .unwrap_or_else(|| {
-                store
-                    .get_or_init_oauth_secret()
-                    .expect("initialize OAuth signing secret")
-            });
-        Self {
+            .unwrap_or(local_oauth_secret);
+        Ok(Self {
             legacy_agent_token: legacy_agent_token.map(Arc::from),
             admin_token: admin_token.map(Arc::from),
             owner_auth: None,
             oauth_secret: Arc::from(oauth_secret),
             oauth: oauth::OAuthState::default(),
+            oauth_grants: Default::default(),
             gateway_epoch: Uuid::new_v4(),
             next_generation: Arc::new(AtomicU64::new(1)),
             devices: Arc::new(RwLock::new(HashMap::new())),
             pending: PendingRequests::default(),
             events,
             store,
-        }
+        })
     }
 
     fn emit(&self, kind: &'static str, device_id: Option<String>) {
@@ -419,6 +422,8 @@ enum McpFileActionInput {
         path: String,
         #[serde(default)]
         recursive: Option<bool>,
+        /// For recursive deletion, repeat the absolute path exactly to confirm.
+        confirm_path: Option<String>,
     },
 }
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -847,7 +852,16 @@ impl InfraMcp {
                 destination,
             },
             McpFileActionInput::Trash { path } => FileAction::Trash { path },
-            McpFileActionInput::DeletePermanent { path, recursive } => {
+            McpFileActionInput::DeletePermanent {
+                path,
+                recursive,
+                confirm_path,
+            } => {
+                if recursive == Some(true) && confirm_path.as_deref() != Some(path.as_str()) {
+                    return Err(ToolError::invalid(
+                        "recursive permanent deletion requires confirm_path matching path exactly",
+                    ));
+                }
                 FileAction::DeletePermanent {
                     path,
                     recursive: recursive.unwrap_or(false),
@@ -1328,7 +1342,7 @@ async fn main() -> anyhow::Result<()> {
     let legacy = std::env::var("INFRA_LEGACY_AGENT_TOKEN")
         .ok()
         .or_else(|| std::env::var("INFRA_AGENT_TOKEN").ok());
-    let mut state = AppState::new(store, legacy, admin);
+    let mut state = AppState::new(store, legacy, admin)?;
     if let Ok(path) = std::env::var("INFRA_DASHBOARD_AUTH_FILE") {
         state.owner_auth = Some(Arc::new(auth::OwnerAuth::load(PathBuf::from(path))?));
     }
@@ -1808,6 +1822,7 @@ async fn oauth_authorize_post(
         Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
     };
 
+    let _grants = state.oauth_grants.lock().await;
     if browser_session_expiry(&state, &headers).is_none() {
         let Some(owner) = &state.owner_auth else {
             return (
@@ -1916,6 +1931,7 @@ async fn oauth_token(State(state): State<AppState>, Form(input): Form<OAuthToken
         );
     }
 
+    let _grants = state.oauth_grants.lock().await;
     match input.grant_type.as_str() {
         "authorization_code" => {
             let Some(code_value) = input.code.as_deref() else {
@@ -2862,6 +2878,7 @@ async fn browser_login(
     headers: HeaderMap,
     Json(input): Json<BrowserLoginInput>,
 ) -> Response {
+    let _grants = state.oauth_grants.lock().await;
     if let Some(owner) = &state.owner_auth {
         if headers
             .get(BROWSER_CSRF_HEADER)
@@ -2962,9 +2979,17 @@ async fn change_browser_password(
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let owner = owner.clone();
+    let store = state.store.clone();
+    let oauth = state.oauth.clone();
+    let grants = state.oauth_grants.clone().lock_owned().await;
     match tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        owner.change_password(&input.current_password, &input.new_password)
+        let _grants = grants;
+        owner.change_password(&input.current_password, &input.new_password, || {
+            store.revoke_oauth_sessions()?;
+            oauth.clear_codes();
+            Ok(())
+        })
     })
     .await
     {
@@ -3092,14 +3117,52 @@ async fn tool_operation(
     operation: AgentOperation,
     timeout_ms: u64,
 ) -> Result<McpJson<serde_json::Value>, ToolError> {
-    let action = operation_label(&operation);
+    let delete_target = match &operation {
+        AgentOperation::Files(FileRequest {
+            action: FileAction::DeletePermanent { path, recursive },
+        }) => Some((path.clone(), *recursive)),
+        _ => None,
+    };
+    let action = if delete_target.is_some() {
+        "files.delete_permanent"
+    } else {
+        operation_label(&operation)
+    };
     let device = resolve_device(state, &device)
         .await
         .map_err(dispatch_error)?;
+    if let Some((path, recursive)) = &delete_target {
+        state
+            .store
+            .record_activity_with_target(
+                Some(&device),
+                action,
+                "requested",
+                None,
+                Some((path, *recursive)),
+            )
+            .map_err(|error| {
+                warn!(device_id=%device, %error, "could not record deletion request");
+                ToolError::from("could not record deletion audit event".to_owned())
+            })?;
+    }
     let response = dispatch_to_device(state, device.clone(), operation, timeout_ms)
         .await
         .map_err(dispatch_error)?;
-    record_operation(state, &device, action, &response);
+    if let Some((path, recursive)) = &delete_target {
+        if let Err(error) = state.store.record_activity_with_target(
+            Some(&device),
+            action,
+            outcome_label(&response.result),
+            Some(&response.id.to_string()),
+            Some((path, *recursive)),
+        ) {
+            warn!(device_id=%device, request_id=%response.id, %error, "could not record deletion audit event");
+        }
+        state.emit("activity", Some(device));
+    } else {
+        record_operation(state, &device, action, &response);
+    }
     Ok(McpJson(response_json(response)))
 }
 
@@ -3334,6 +3397,24 @@ async fn dispatch_to_device(
                 "this connection does not advertise files.list_page; update the device agent for directory pagination, or omit offset/length for its legacy bounded listing".into(),
             ));
         }
+        if matches!(
+            &operation,
+            AgentOperation::Files(FileRequest {
+                action: FileAction::DeletePermanent {
+                    recursive: true,
+                    ..
+                },
+            })
+        ) && !device
+            .hello
+            .capabilities
+            .iter()
+            .any(|capability| capability == infra_protocol::SAFE_RECURSIVE_DELETE_CAPABILITY)
+        {
+            return Err(DispatchError::Unsupported(
+                "update the device agent before attempting recursive permanent deletion".into(),
+            ));
+        }
         (device.tx.clone(), device.retire.clone(), device.generation)
     };
     // Reserve before registering a waiter: cancellation or timeout while queued
@@ -3399,14 +3480,20 @@ async fn handle_agent(mut socket: WebSocket, state: AppState) {
     if send_json(&mut socket, &ack).await.is_err() {
         return;
     }
-    if let Err(e) = state
-        .store
-        .record_connect(&hello, auth.public_key.as_deref())
-    {
-        warn!(device_id=%hello.device_id,error=%e,"failed to persist device connect");
-    }
     {
         let mut devices = state.devices.write().await;
+        if auth.public_key.is_none()
+            && !active_legacy_device(&state.store, &hello.device_id).unwrap_or(false)
+        {
+            return;
+        }
+        if let Err(e) = state
+            .store
+            .record_connect(&hello, auth.public_key.as_deref())
+        {
+            warn!(device_id=%hello.device_id,error=%e,"failed to persist device connect");
+            return;
+        }
         devices.insert(
             hello.device_id.clone(),
             DeviceConnection {
@@ -3540,11 +3627,16 @@ async fn authenticate_agent(
             let Some(expected) = &state.legacy_agent_token else {
                 return Err("legacy authentication disabled".into());
             };
-            if token.as_str() != expected.as_ref() {
+            if !constant_time_eq(token.as_bytes(), expected.as_bytes()) {
                 return Err("invalid legacy credential".into());
             }
             if hello.protocol != PROTOCOL_VERSION {
                 return Err("protocol mismatch".into());
+            }
+            if !active_legacy_device(&state.store, &hello.device_id).map_err(|e| e.to_string())? {
+                return Err(
+                    "legacy authentication requires an existing active legacy device".into(),
+                );
             }
             Ok(AuthenticatedHello {
                 hello,
@@ -3554,6 +3646,12 @@ async fn authenticate_agent(
         _ => Err("expected auth_start or legacy_hello".into()),
     }
 }
+fn active_legacy_device(store: &Store, device_id: &str) -> Result<bool, store::StoreError> {
+    Ok(store
+        .get_device(device_id)?
+        .is_some_and(|record| !record.revoked && record.public_key.is_none()))
+}
+
 async fn authenticate_signed(
     socket: &mut WebSocket,
     state: &AppState,
@@ -3756,7 +3854,7 @@ mod tests {
     async fn spawn_test_gateway() -> (TempDir, AppState, SocketAddr, tokio::task::JoinHandle<()>) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("infra.db")).unwrap();
-        let state = AppState::new(store, Some(TEST_TOKEN.into()), None);
+        let state = AppState::new(store, Some(TEST_TOKEN.into()), None).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let app = build_app(state.clone());
@@ -3983,6 +4081,7 @@ mod tests {
         server.abort();
     }
     async fn connect_legacy(
+        state: &AppState,
         addr: SocketAddr,
         device_id: &str,
     ) -> (
@@ -3992,8 +4091,10 @@ mod tests {
         u64,
     ) {
         let (mut socket, _) = connect_async(format!("ws://{addr}/agent")).await.unwrap();
+        let hello = test_hello(device_id, Uuid::new_v4());
+        state.store.record_connect(&hello, None).unwrap();
         let hello = AgentToGateway::LegacyHello(LegacyDeviceHello {
-            hello: test_hello(device_id, Uuid::new_v4()),
+            hello,
             token: TEST_TOKEN.into(),
         });
         socket
@@ -4026,7 +4127,7 @@ mod tests {
     fn browser_session_survives_gateway_state_restart() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("first.db")).unwrap();
-        let state = AppState::new(store, None, Some(TEST_TOKEN.into()));
+        let state = AppState::new(store, None, Some(TEST_TOKEN.into())).unwrap();
         let (cookie, expires) = create_browser_session_cookie(TEST_TOKEN.as_bytes()).unwrap();
         assert!(expires > now_ms());
         let mut headers = HeaderMap::new();
@@ -4041,7 +4142,8 @@ mod tests {
             Store::open(dir.path().join("second.db")).unwrap(),
             None,
             Some(TEST_TOKEN.into()),
-        );
+        )
+        .unwrap();
         assert!(browser_session_expiry(&restarted, &headers).is_some());
         assert!(!bearer_authorized(&restarted, &headers));
 
@@ -4056,7 +4158,7 @@ mod tests {
     #[tokio::test]
     async fn legacy_handshake_and_exec_round_trip() {
         let (_dir, state, addr, server) = spawn_test_gateway().await;
-        let (socket, generation) = connect_legacy(addr, "test-device").await;
+        let (socket, generation) = connect_legacy(&state, addr, "test-device").await;
         wait_registered(&state, "test-device").await;
         assert_eq!(generation, 1);
         let (mut sink, mut stream) = socket.split();
@@ -4103,7 +4205,7 @@ mod tests {
     #[tokio::test]
     async fn timed_out_operation_does_not_disconnect_healthy_agent() {
         let (_dir, state, addr, server) = spawn_test_gateway().await;
-        let (socket, generation) = connect_legacy(addr, "slow-device").await;
+        let (socket, generation) = connect_legacy(&state, addr, "slow-device").await;
         wait_registered(&state, "slow-device").await;
         let (mut sink, mut stream) = socket.split();
         let responder = tokio::spawn(async move {
@@ -4210,6 +4312,71 @@ mod tests {
             assert!(state.pending.is_empty());
         }
         assert!(retire.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn recursive_delete_requires_confirmation_and_capability_and_records_target() {
+        let (_dir, state, _addr, server) = spawn_test_gateway().await;
+        state
+            .store
+            .record_connect(&test_hello("queued-device", Uuid::new_v4()), None)
+            .unwrap();
+        let (mut commands, _retire) = queued_test_device(&state).await;
+        let path = "/audit-stand-in";
+        let tool = InfraMcp::new(state.clone());
+        let input = move |confirmed: bool| {
+            Parameters(McpFilesInput {
+                device: "queued-device".into(),
+                action: McpFileActionInput::DeletePermanent {
+                    path: path.into(),
+                    recursive: Some(true),
+                    confirm_path: confirmed.then(|| path.into()),
+                },
+            })
+        };
+        let invalid = tool.files(input(false)).await.err().unwrap();
+        assert_eq!(invalid.code, "invalid_argument");
+        assert!(commands.try_recv().is_err());
+        let unsupported = tool.files(input(true)).await.err().unwrap();
+        assert_eq!(unsupported.code, "unsupported");
+        assert!(commands.try_recv().is_err());
+
+        state
+            .devices
+            .write()
+            .await
+            .get_mut("queued-device")
+            .unwrap()
+            .hello
+            .capabilities
+            .push(infra_protocol::SAFE_RECURSIVE_DELETE_CAPABILITY.into());
+        let call = tokio::spawn(async move { tool.files(input(true)).await });
+        let GatewayToAgent::Request(request) =
+            tokio::time::timeout(Duration::from_secs(1), commands.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        else {
+            panic!("expected deletion request");
+        };
+        state.pending.complete(
+            "queued-device",
+            1,
+            AgentResponse {
+                id: request.id,
+                result: OperationResult::Ok {
+                    body: serde_json::json!({}),
+                },
+            },
+        );
+        assert!(call.await.unwrap().is_ok());
+        let records = state.store.list_activity(10).unwrap();
+        let result = records.iter().find(|row| row.outcome == "ok").unwrap();
+        assert_eq!(result.action, "files.delete_permanent");
+        assert_eq!(result.target_path.as_deref(), Some(path));
+        assert_eq!(result.recursive, Some(true));
+        assert_eq!(result.request_id, Some(request.id.to_string()));
         server.abort();
     }
 
@@ -4369,7 +4536,7 @@ mod tests {
     #[tokio::test]
     async fn socket_loss_after_dispatch_returns_unknown_without_waiting_for_deadline() {
         let (_dir, state, addr, server) = spawn_test_gateway().await;
-        let (mut socket, _) = connect_legacy(addr, "disconnect-device").await;
+        let (mut socket, _) = connect_legacy(&state, addr, "disconnect-device").await;
         wait_registered(&state, "disconnect-device").await;
         let caller_state = state.clone();
         let caller = tokio::spawn(async move {
@@ -4491,9 +4658,9 @@ mod tests {
     #[tokio::test]
     async fn newer_connection_supersedes_generation() {
         let (_dir, state, addr, server) = spawn_test_gateway().await;
-        let (first, first_generation) = connect_legacy(addr, "same-device").await;
+        let (first, first_generation) = connect_legacy(&state, addr, "same-device").await;
         wait_registered(&state, "same-device").await;
-        let (second, second_generation) = connect_legacy(addr, "same-device").await;
+        let (second, second_generation) = connect_legacy(&state, addr, "same-device").await;
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 if state
@@ -4520,7 +4687,7 @@ mod tests {
     #[tokio::test]
     async fn delete_device_sends_decommission_and_clears_store() {
         let (_dir, state, addr, server) = spawn_test_gateway().await;
-        let (mut socket, _) = connect_legacy(addr, "ephemeral-box").await;
+        let (mut socket, _) = connect_legacy(&state, addr, "ephemeral-box").await;
         wait_registered(&state, "ephemeral-box").await;
 
         let response = delete_device_http(State(state.clone()), Path("ephemeral-box".into())).await;
@@ -4536,7 +4703,7 @@ mod tests {
     fn install_gateway_ws_url_derives_wss_from_forwarded_host() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("infra.db")).unwrap();
-        let state = AppState::new(store, None, None);
+        let state = AppState::new(store, None, None).unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, "infra.example.com".parse().unwrap());
         headers.insert("x-forwarded-proto", "https".parse().unwrap());
@@ -4550,7 +4717,7 @@ mod tests {
     async fn download_install_ps1_injects_gateway_after_param_block() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("infra.db")).unwrap();
-        let state = AppState::new(store, None, None);
+        let state = AppState::new(store, None, None).unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, "infra.example.com".parse().unwrap());
         headers.insert("x-forwarded-proto", "https".parse().unwrap());

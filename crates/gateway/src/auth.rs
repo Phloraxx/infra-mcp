@@ -96,7 +96,12 @@ impl OwnerAuth {
         password_ok && super::constant_time_eq(username.as_bytes(), credentials.username.as_bytes())
     }
 
-    pub fn change_password(&self, current: &str, new_password: &str) -> anyhow::Result<()> {
+    pub fn change_password(
+        &self,
+        current: &str,
+        new_password: &str,
+        before_save: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         let previous = self.credentials.read().expect("auth lock").clone();
         let hash = PasswordHash::new(&previous.password_hash)
             .map_err(|_| anyhow::anyhow!("invalid password hash"))?;
@@ -115,6 +120,7 @@ impl OwnerAuth {
         if credentials.password_hash != previous.password_hash {
             bail!("password changed concurrently; sign in again");
         }
+        before_save()?;
         save(&self.path, &next)?;
         *credentials = next;
         Ok(())
@@ -219,8 +225,11 @@ mod tests {
         assert!(!auth.verify("other", "first-password-123"));
         assert!(!auth.verify("owner", "wrong"));
         let secret = auth.session_secret();
-        assert!(auth.change_password("wrong", "new-password-456").is_err());
-        auth.change_password("first-password-123", "new-password-456")
+        assert!(
+            auth.change_password("wrong", "new-password-456", || Ok(()))
+                .is_err()
+        );
+        auth.change_password("first-password-123", "new-password-456", || Ok(()))
             .unwrap();
         assert_ne!(secret, auth.session_secret());
         let reloaded = OwnerAuth::load(path).unwrap();

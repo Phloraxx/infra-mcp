@@ -51,6 +51,7 @@ fn git(
     command
         .arg("-C")
         .arg(path)
+        .args(["-c", "protocol.ext.allow=never"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "Never");
@@ -210,7 +211,11 @@ fn split_url_punctuation(value: &str) -> (&str, &str, &str) {
 }
 
 fn validate_ref(value: &str) -> Result<(), String> {
-    if value.trim().is_empty() || value.len() > 512 || value.contains('\0') {
+    if value.trim().is_empty()
+        || value.len() > 512
+        || value.contains('\0')
+        || value.starts_with('-')
+    {
         Err("remote/branch value is invalid".into())
     } else {
         Ok(())
@@ -221,7 +226,7 @@ fn fetch(repo: &str, remote: Option<&str>) -> Result<serde_json::Value, String> 
     let mut args = vec!["fetch", "--prune"];
     if let Some(remote) = remote {
         validate_ref(remote)?;
-        args.push(remote);
+        args.extend(["--", remote]);
     }
     mutation(repo, "fetch", &args)
 }
@@ -234,7 +239,7 @@ fn pull(
     let mut args = vec!["pull", "--ff-only"];
     if let Some(remote) = remote {
         validate_ref(remote)?;
-        args.push(remote);
+        args.extend(["--", remote]);
     }
     if let Some(branch) = branch {
         validate_ref(branch)?;
@@ -254,7 +259,7 @@ fn push(
     let mut args = vec!["push"];
     if let Some(remote) = remote {
         validate_ref(remote)?;
-        args.push(remote);
+        args.extend(["--", remote]);
     }
     if let Some(branch) = branch {
         validate_ref(branch)?;
