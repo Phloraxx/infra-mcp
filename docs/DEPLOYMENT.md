@@ -42,6 +42,13 @@ Recursive permanent deletion requires a matching `confirm_path`, an absolute tar
 
 ## Signed releases
 
-The release workflow runs the cross-platform CI checks, embeds the publisher key from `scripts/release-publisher-key.txt` in each updater build, and signs the verified asset set before publishing. It requires the matching Ed25519 seed in the repository Actions secret `INFRA_RELEASE_SIGNING_KEY_B64`. Provision that secret through GitHub's secret settings. A missing or mismatched seed stops publication.
+For the v0.2.4 release line onward, the [release checklist](RELEASE.md) applies. The release workflow runs the cross-platform CI checks, embeds the publisher key from `scripts/release-publisher-key.txt` in each updater build, and signs the verified asset set before publishing. It requires the matching Ed25519 seed in the repository Actions secret `INFRA_RELEASE_SIGNING_KEY_B64`. Provision that secret through GitHub's secret settings. A missing or mismatched seed stops publication.
 
 A fresh installation uses the bootstrap trust model of its installer. Updates from publisher-pinned builds require the signature in addition to the asset digests. Keep the existing publisher key when rolling out to enrolled devices that already pin it.
+
+
+## Operating checks
+
+`GET /healthz` reports process liveness and the protocol and gateway epoch. It does not test storage, backup freshness or a device round trip. A successful build does not update a running systemd service. Record the installed version separately from the GitHub release tag.
+
+Before a recovery rehearsal, confirm the backup manifest contains the database, its matching OAuth key and the configuration listed above. Restore into an isolated, disposable directory, verify SQLite integrity and check a matching gateway build starts there without contacting enrolled devices. Record the archive date, elapsed recovery time and acceptance results; never overwrite the live directory during a drill.
