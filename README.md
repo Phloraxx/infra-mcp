@@ -4,6 +4,10 @@ Manage your own devices from one Rust gateway. Agents connect out over WebSocket
 
 [![CI](https://github.com/Phloraxx/infra-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Phloraxx/infra-mcp/actions/workflows/ci.yml) · [Published builds](https://github.com/Phloraxx/infra-mcp/releases/latest) · [Release checks](docs/RELEASE.md)
 
+![Infra MCP sign-in screen rendered from the embedded dashboard](docs/sign-in.webp)
+
+## Release targets
+
 | Component | Release targets |
 | --- | --- |
 | Agent and CLI | Linux, macOS and Windows · x86-64 and ARM64 on each |
@@ -11,7 +15,20 @@ Manage your own devices from one Rust gateway. Agents connect out over WebSocket
 
 Android belongs to the [legacy implementation](docs/MIGRATION.md), not the current release matrix.
 
-## Overview
+## How the pieces fit
+
+```mermaid
+flowchart LR
+    UI[Embedded dashboard] --> G[Gateway]
+    C[MCP client] -->|HTTP| G
+    G --- D[(SQLite)]
+    A[Device agent] -->|Outbound WebSocket| G
+    L[Local CLI] --> A
+```
+
+The CLI manages a local agent. The agent connects to the gateway, so each computer does not need its own inbound web service. The dashboard ships in the gateway binary.
+
+## Features
 
 - **Single-purpose device control:** Exposes 14 MCP tools (`devices`, `exec`, `files`, `search`, `processes`, `jobs`, `terminal`, `transfer`, `copy`, `system`, `network`, `services`, `containers`, `git`) over Streamable HTTP (`/mcp`).
 - **Device agents:** Cross-platform `infra-agent` + `infra` CLI with Ed25519 device identity, `socket2` TCP keepalives, jittered WebSocket reconnect, and Windows `CREATE_NO_WINDOW` child execution.
