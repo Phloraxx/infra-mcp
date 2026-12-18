@@ -1,11 +1,20 @@
 # Infra MCP
 
-Single-owner, device-control-only MCP gateway and cross-platform device agent in Rust.
+Manage your own devices from one Rust gateway. Agents connect out over WebSockets; the gateway serves an embedded dashboard and exposes 14 tools over MCP.
+
+[![CI](https://github.com/Phloraxx/infra-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Phloraxx/infra-mcp/actions/workflows/ci.yml) · [Published builds](https://github.com/Phloraxx/infra-mcp/releases/latest) · [Release checks](docs/RELEASE.md)
+
+| Component | Release targets |
+| --- | --- |
+| Agent and CLI | Linux, macOS and Windows · x86-64 and ARM64 on each |
+| Gateway | Linux · x86-64 and ARM64 |
+
+Android belongs to the [legacy implementation](docs/MIGRATION.md), not the current release matrix.
 
 ## Overview
 
 - **Single-purpose device control:** Exposes 14 MCP tools (`devices`, `exec`, `files`, `search`, `processes`, `jobs`, `terminal`, `transfer`, `copy`, `system`, `network`, `services`, `containers`, `git`) over Streamable HTTP (`/mcp`).
-- **Silent, resilient device agents:** Cross-platform `infra-agent` + `infra` CLI with Ed25519 device identity, `socket2` TCP keepalives, jittered WebSocket reconnect, and Windows `CREATE_NO_WINDOW` child execution.
+- **Device agents:** Cross-platform `infra-agent` + `infra` CLI with Ed25519 device identity, `socket2` TCP keepalives, jittered WebSocket reconnect, and Windows `CREATE_NO_WINDOW` child execution.
 - **OAuth 2.1 + CIMD + revocation:** Supports Client ID Metadata Documents (`https://...` `client_id`), dynamic client registration, PKCE S256, and SQLite-backed OAuth client/token revocation from the dashboard.
 - **1-command onboarding & clean removal:** Gateway serves `/install.sh` and `/install.ps1` with its `wss://<host>/agent` endpoint. Deleting a device revokes it, clears its gateway DB records, and sends `Decommission` to online agents.
 
@@ -17,7 +26,7 @@ Single-owner, device-control-only MCP gateway and cross-platform device agent in
 
 ## Quick start (Docker)
 
-1. Copy `.env.example` to `.env` and set `INFRA_ALLOWED_HOSTS` if needed.
+1. Copy `.env.example` to `.env`. Set `INFRA_ALLOWED_HOSTS` if needed. On Linux, prepare a dedicated `./data` directory writable by container UID 10001 **before** provisioning. See [deployment](docs/DEPLOYMENT.md).
 2. Provision owner credentials:
    ```sh
    printf '%s\n' 'your-strong-password' | docker compose run --rm -T infra-gateway infra-gateway init-auth /data/owner-auth.json admin https://infra.example.com
