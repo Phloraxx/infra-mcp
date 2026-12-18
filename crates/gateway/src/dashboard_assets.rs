@@ -122,7 +122,10 @@ mod tests {
         assert_eq!(icon.headers()[header::CONTENT_TYPE], "image/png");
         for response in [page, icon, dashboard_terminal_js().await] {
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-            assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            assert_eq!(
+                response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+                "nosniff"
+            );
         }
     }
 }
